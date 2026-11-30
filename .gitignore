@@ -23,5 +23,13 @@ site.yaml
 trigger/.wrangler/
 node_modules/
 
+# Local values for Worker secrets. `wrangler dev` reads these instead of the encrypted
+# ones, so this is where a GitHub PAT, a Discord webhook or the registrant's real name
+# and email would sit in plaintext while testing. Unextensioned and easy to miss in a
+# `git add .`, on a repository that is public on purpose. No slash, so it matches at
+# any depth, not just beside this file.
+.dev.vars
+.dev.vars.*
+
 # Cygwin/MSYS crash dumps
 *.stackdump
