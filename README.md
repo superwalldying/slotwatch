@@ -233,6 +233,35 @@ None of this is trusted blindly: the end-of-day report counts polls actually mad
 `expected_polls`, so if the delay changes character again you will be told rather than
 left guessing.
 
+And it did change character. Deliveries later fell from 6–11 per weekday to 1–2, landing
+at 12:27 and 13:24 ET — straight into the middle of the window rather than early enough to
+sleep into it. Coverage went 99% → 63% → 49% with nothing in this repo having changed.
+Spreading the crons cannot fix a dispatcher that emits almost nothing.
+
+So the cadence now comes from outside GitHub: a Cloudflare Worker in [trigger/](trigger/)
+fires `poll.yml` via `workflow_dispatch` hourly on weekdays. A dispatch creates its run in
+the same second the API call is made. The cron in `poll.yml` stays as a backstop and
+`concurrency: poll` de-duplicates whatever GitHub does deliver, so the Worker is strictly
+additive — it can never leave the bot worse off than the cron alone.
+
+Which buys one more silent failure to close. The Worker reports to Discord when GitHub
+*rejects* a dispatch — an expired token, a dropped permission — but it cannot report never
+having run at all. It stopped dispatching after 2026-11-26T21:55Z and nothing said so:
+Friday 2026-11-27 should have had nine dispatches and had zero, and the day still reached
+82% coverage because GitHub happened to deliver a cron at 09:57 ET. Luck reads exactly
+like a working system until the day it doesn't.
+
+[trigger-watchdog.yml](.github/workflows/trigger-watchdog.yml) is the answer: it counts
+dispatches once a weekday evening and pings you, mention included, when the newest is over
+18 hours old. A healthy run sees about an hour; a day the Worker fired nothing sees 25+,
+since the previous day's last dispatch was 21:55 UTC. It is silent when the trigger is
+alive — the run log is the record — because the project's stated ceiling is two routine
+messages a day before a channel gets muted.
+
+It is a backstop with the same weakness as everything else here: a watchdog that GitHub
+never schedules says nothing either. The weekly [heartbeat](.github/workflows/heartbeat.yml)
+commit remains the canary for Actions as a whole.
+
 ### Why CI merges state in Python
 
 Both scheduled workflows commit `state/seen.json` back to the branch, and two runs can

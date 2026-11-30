@@ -1,0 +1,151 @@
+name: Trigger watchdog
+
+# Watches the thing that watches the slots.
+#
+# poll.yml's real cadence comes from an external Cloudflare Worker (see trigger/) that
+# fires workflow_dispatch hourly on weekdays, because GitHub's scheduled-event dispatcher
+# cannot be relied on to deliver - measured on this repo, 2 of 15 offered crons arrived on
+# 2026-11-27. The Worker reports to Discord when GitHub *rejects* a dispatch, which covers
+# an expired token or a dropped permission. It cannot report never having run at all.
+#
+# That gap is not hypothetical: the Worker stopped dispatching after 2026-11-26T21:55Z
+# and nothing said so. Friday 2026-11-27 should have had nine dispatches and had zero.
+# The day still scraped by at 82% coverage because GitHub happened to deliver a cron at
+# 09:57 ET - luck, not design, and the kind of luck that reads exactly like a working
+# system right up until the day it doesn't.
+#
+# So: count the dispatches. A Worker that has silently stopped is then one message, not
+# an archaeology session through `gh run list`.
+
+on:
+  schedule:
+    # 23:07 UTC, weekdays. The Worker's own band is 13:55-21:55 UTC Mon-Fri, so by this
+    # hour a healthy day's dispatches have all happened and the newest is ~1 hour old.
+    # Minute :07 for the same reason as poll.yml - GitHub's queue is deepest on the hour.
+    - cron: "7 23 * * 1-5"
+  workflow_dispatch:
+
+concurrency:
+  group: trigger-watchdog
+  cancel-in-progress: false
+
+permissions:
+  # Read-only, and nothing else. This workflow inspects run metadata; it does not need
+  # to start runs or touch the tree.
+  actions: read
+
+jobs:
+  watchdog:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Check how long since the last dispatch
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          # Creation time of the newest workflow_dispatch run on the poller. Cancelled
+          # ones count: the Worker's job is to create runs, and `concurrency: poll`
+          # cancelling a pending one is the handover working as designed.
+          newest="$(gh api \
+            "repos/${REPO}/actions/workflows/poll.yml/runs?event=workflow_dispatch&per_page=1" \
+            --jq '.workflow_runs[0].created_at // empty')"
+
+          if [ -z "$newest" ]; then
+            echo "no workflow_dispatch run has ever been recorded" >&2
+            {
+              echo "stale=true"
+              echo "age_hours=never"
+              echo "newest=never"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          age_hours=$(( ( $(date -u +%s) - $(date -u -d "$newest" +%s) ) / 3600 ))
+          echo "newest dispatch ${newest} (${age_hours}h ago)"
+
+          # 18 hours. A healthy run of this workflow sees ~1h; a day on which the Worker
+          # fired nothing sees 25h or more, since the previous day's last dispatch was
+          # 21:55 UTC. The margin absorbs this workflow's own late delivery - GitHub was
+          # measured at 3-6 hours behind cron here, and 18h tolerates far worse before it
+          # cries wolf. Monday is not a special case: a healthy Monday has dispatched by
+          # 21:55 of its own accord, so Friday's gap never enters the comparison.
+          if [ "$age_hours" -ge 18 ]; then
+            echo "stale=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "stale=false" >> "$GITHUB_OUTPUT"
+          fi
+          {
+            echo "age_hours=${age_hours}"
+            echo "newest=${newest}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Report a dead trigger
+        if: steps.check.outputs.stale == 'true'
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          # This one mentions you. A dead trigger does not announce itself in the
+          # channel - it looks like a quiet week - which is the whole failure this
+          # project exists to prevent.
+          DISCORD_MENTION: ${{ secrets.DISCORD_MENTION }}
+          AGE_HOURS: ${{ steps.check.outputs.age_hours }}
+          NEWEST: ${{ steps.check.outputs.newest }}
+        run: |
+          if [ -z "$DISCORD_WEBHOOK_URL" ]; then
+            echo "no webhook configured; cannot report" >&2
+            exit 1
+          fi
+
+          python - <<'PY' > payload.json
+          import json, os
+
+          mention = os.environ.get("DISCORD_MENTION") or ""
+          age = os.environ["AGE_HOURS"]
+          newest = os.environ["NEWEST"]
+          url = (
+              f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}"
+              f"/actions/workflows/poll.yml"
+          )
+          if age == "never":
+              headline = "No dispatch ever recorded"
+              last = "Its last dispatch is **not on record at all**."
+          else:
+              headline = f"No dispatch in {age}h"
+              last = f"Its last dispatch was `{newest}` — **{age} hours** ago."
+
+          payload = {
+              "content": f"{mention} \u26a0\ufe0f slotwatch trigger has stopped firing".strip(),
+              "allowed_mentions": {"parse": ["users"]},
+              "embeds": [{
+                  "title": f"\U0001f6d1 {headline}",
+                  "color": 0xE74C3C,
+                  "description": (
+                      f"The Cloudflare Worker fires `poll.yml` hourly on weekdays. "
+                      f"{last}\n\n"
+                      "Polling has fallen back to GitHub's own cron, which on this repo "
+                      "delivers a small fraction of what it is offered. **Coverage is "
+                      "now luck**, so a quiet channel no longer means nothing opened up."
+                      "\n\nLikely causes, in order: the Worker's cron trigger dropped, "
+                      "the Worker disabled, or the GitHub PAT expired (that last one "
+                      "should have alerted separately).\n\n"
+                      f"[Recent poll runs]({url})"
+                  ),
+              }],
+          }
+          print(json.dumps(payload))
+          PY
+
+          curl -sS -X POST -H "Content-Type: application/json" \
+            -d @payload.json "$DISCORD_WEBHOOK_URL" > /dev/null
+          echo "reported a dead trigger to Discord"
+
+      - name: Confirm a live trigger
+        if: steps.check.outputs.stale != 'true'
+        env:
+          AGE_HOURS: ${{ steps.check.outputs.age_hours }}
+        # Deliberately silent on Discord. Two routine messages a day is already the
+        # project's stated ceiling before a channel gets muted, and a muted channel is
+        # how the real alert gets missed. The run log is the record.
+        run: echo "trigger is live; last dispatch ${AGE_HOURS}h ago"

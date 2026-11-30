@@ -18,5 +18,10 @@ site.yaml
 # Editor-local settings. Nothing here belongs in a public repo.
 .vscode/
 
+# Wrangler's local cache for the trigger Worker. Holds the Cloudflare account id,
+# which is not a secret but is not this repo's business either - see trigger/README.md.
+trigger/.wrangler/
+node_modules/
+
 # Cygwin/MSYS crash dumps
 *.stackdump

@@ -1,0 +1,30 @@
+name = "slotwatch-trigger"
+main = "worker.js"
+compatibility_date = "2026-08-29"
+
+# Cron-only: worker.js exports `scheduled` and no `fetch`, so there is nothing to serve
+# over HTTP. Left at the default, wrangler tries to publish a workers.dev route and fails
+# for want of a subdomain. Turning it off is not just a fix for that - a public URL that
+# triggers the poll workflow would be an unauthenticated way for anyone to burn the
+# repo's runner minutes. There is no reason for this Worker to be reachable.
+workers_dev = false
+
+# account_id is deliberately not committed - this repo is public. Supply it via
+# CLOUDFLARE_ACCOUNT_ID, or let `wrangler deploy` prompt on first run.
+
+[triggers]
+# Hourly at :55 past, 13:55-21:55 UTC, weekdays. Cloudflare cron is UTC-only, so this
+# band is chosen to bracket BOTH DST states rather than to name a local hour:
+#
+#   EDT (UTC-4): 09:55-17:55 ET   window is 10:00-17:00
+#   EST (UTC-5): 08:55-16:55 ET   window is 10:00-17:00
+#
+# In both, the first dispatch lands before the window opens - main.run's
+# sleep-until-next_open path holds it there - and dispatches keep arriving through the
+# day so the concurrency handover always has a run pending to take over.
+#
+# Over-firing is free: a dispatch with no window left in its budget logs "no polling
+# window opens before this job ends" and exits. Measured at 19 seconds, run 33278912176.
+# That is why this is a dumb hourly band rather than two precisely-placed dispatches -
+# there is nothing to gain from precision and a missed dispatch self-heals an hour later.
+crons = ["55 13-21 * * 1-5"]
