@@ -3,26 +3,39 @@ name: Trigger watchdog
 # Watches the thing that watches the slots.
 #
 # poll.yml's real cadence comes from an external Cloudflare Worker (see trigger/) that
-# fires workflow_dispatch hourly on weekdays, because GitHub's scheduled-event dispatcher
+# fires workflow_dispatch hourly every day, because GitHub's scheduled-event dispatcher
 # cannot be relied on to deliver - measured on this repo, 2 of 15 offered crons arrived on
 # 2026-11-27. The Worker reports to Discord when GitHub *rejects* a dispatch, which covers
 # an expired token or a dropped permission. It cannot report never having run at all.
 #
-# That gap is not hypothetical: the Worker stopped dispatching after 2026-11-26T21:55Z
-# and nothing said so. Friday 2026-11-27 should have had nine dispatches and had zero.
-# The day still scraped by at 82% coverage because GitHub happened to deliver a cron at
-# 09:57 ET - luck, not design, and the kind of luck that reads exactly like a working
-# system right up until the day it doesn't.
+# That gap is not hypothetical, and when it was finally looked at on 2026-11-29 it held
+# two faults at once:
 #
-# So: count the dispatches. A Worker that has silently stopped is then one message, not
-# an archaeology session through `gh run list`.
+#   1. The Worker's PAT had expired (90-day default on a token made 2026-08-29), so every
+#      dispatch was being rejected. The Worker did report this one - nine Discord alerts
+#      in a day - but nine identical alerts is not a signal anyone reads as "no coverage".
+#   2. The cron read `55 13-21 * * 1-5` and Cloudflare indexes day-of-week from 1=Sunday,
+#      so it had been scheduling Sun-Thu. Over 400 dispatches from 2026-09-24: Fri 0,
+#      Sun 81. Friday - the refund-cutoff day - had never been dispatched at all, and
+#      three months of Fridays ran on GitHub's cron at whatever coverage luck supplied.
+#
+# Both present identically from inside this repo: no dispatches. So count the dispatches
+# and stay agnostic about why. A rejected token, a day the cron never scheduled, and
+# whatever the third cause turns out to be all land as one message instead of an
+# archaeology session through `gh run list`.
 
 on:
   schedule:
-    # 23:07 UTC, weekdays. The Worker's own band is 13:55-21:55 UTC Mon-Fri, so by this
-    # hour a healthy day's dispatches have all happened and the newest is ~1 hour old.
+    # 23:07 UTC daily. The Worker's own band is 13:55-21:55 UTC, so by this hour a healthy
+    # day's dispatches have all happened and the newest is ~1 hour old.
+    #
+    # Day-of-week is `*` here too, and not only for symmetry with trigger/wrangler.toml.
+    # A watchdog is the last thing that should carry an off-by-one in the dimension nobody
+    # inspects, and the two weekend runs it adds are free: dispatches now happen daily, so
+    # a healthy Saturday looks exactly like a healthy Tuesday.
+    #
     # Minute :07 for the same reason as poll.yml - GitHub's queue is deepest on the hour.
-    - cron: "7 23 * * 1-5"
+    - cron: "7 23 * * *"
   workflow_dispatch:
 
 concurrency:
@@ -67,11 +80,11 @@ jobs:
           echo "newest dispatch ${newest} (${age_hours}h ago)"
 
           # 18 hours. A healthy run of this workflow sees ~1h; a day on which the Worker
-          # fired nothing sees 25h or more, since the previous day's last dispatch was
+          # dispatched nothing sees 25h or more, since the prior day's last dispatch was
           # 21:55 UTC. The margin absorbs this workflow's own late delivery - GitHub was
           # measured at 3-6 hours behind cron here, and 18h tolerates far worse before it
-          # cries wolf. Monday is not a special case: a healthy Monday has dispatched by
-          # 21:55 of its own accord, so Friday's gap never enters the comparison.
+          # cries wolf. No day is a special case now that the Worker fires every day,
+          # which is the other reason its cron stopped naming weekdays.
           if [ "$age_hours" -ge 18 ]; then
             echo "stale=true" >> "$GITHUB_OUTPUT"
           else
@@ -122,14 +135,16 @@ jobs:
                   "title": f"\U0001f6d1 {headline}",
                   "color": 0xE74C3C,
                   "description": (
-                      f"The Cloudflare Worker fires `poll.yml` hourly on weekdays. "
+                      f"The Cloudflare Worker fires `poll.yml` hourly, every day. "
                       f"{last}\n\n"
                       "Polling has fallen back to GitHub's own cron, which on this repo "
                       "delivers a small fraction of what it is offered. **Coverage is "
                       "now luck**, so a quiet channel no longer means nothing opened up."
-                      "\n\nLikely causes, in order: the Worker's cron trigger dropped, "
-                      "the Worker disabled, or the GitHub PAT expired (that last one "
-                      "should have alerted separately).\n\n"
+                      "\n\nLikely causes, in evidence order: **the PAT expired** (it has "
+                      "before, and a rejected dispatch creates no run at all), the cron "
+                      "trigger dropped, or the Worker was disabled. Check Discord for a "
+                      "`trigger failed` alert — present means it was rejected, absent "
+                      "means it never ran.\n\n"
                       f"[Recent poll runs]({url})"
                   ),
               }],

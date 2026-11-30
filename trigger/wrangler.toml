@@ -27,4 +27,22 @@ workers_dev = false
 # window opens before this job ends" and exits. Measured at 19 seconds, run 33278912176.
 # That is why this is a dumb hourly band rather than two precisely-placed dispatches -
 # there is nothing to gain from precision and a missed dispatch self-heals an hour later.
-crons = ["55 13-21 * * 1-5"]
+#
+# Day-of-week is deliberately `*`, and that is the second time this file has learned the
+# same lesson. It used to say `1-5`, meaning Mon-Fri. Cloudflare reads day-of-week with
+# 1 = Sunday, so what it actually scheduled was Sun-Thu. Measured over 400 dispatches
+# from 2026-09-24 to 2026-11-26: Mon 81, Tue 76, Wed 79, Thu 83, Sun 81, and **Fri 0**.
+#
+# Friday is the single most important day here - the refund cutoff is 3pm Friday, which
+# is why rules.yaml polls it at 1-minute cadence from 12:00 - and it had never once been
+# dispatched since this Worker was deployed on 2026-08-29. Three months of Fridays ran on
+# GitHub's cron alone. Nothing looked wrong, because a Friday that GitHub happens to cover
+# is indistinguishable from a Friday the Worker covered.
+#
+# `*` is not laziness, it is the same principle as the hourly band above and as
+# "the window is enforced in Python, not cron": the only authority on when to poll is
+# config.interval_at, which uses real zoneinfo rules. A weekend dispatch costs ~20
+# seconds to no-op, and buying that for 18 runs a weekend is a bargain for deleting an
+# entire class of off-by-one bug that hides in the one direction nobody checks - a day
+# that silently never fires.
+crons = ["55 13-21 * * *"]

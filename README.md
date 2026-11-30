@@ -244,19 +244,33 @@ the same second the API call is made. The cron in `poll.yml` stays as a backstop
 `concurrency: poll` de-duplicates whatever GitHub does deliver, so the Worker is strictly
 additive — it can never leave the bot worse off than the cron alone.
 
-Which buys one more silent failure to close. The Worker reports to Discord when GitHub
-*rejects* a dispatch — an expired token, a dropped permission — but it cannot report never
-having run at all. It stopped dispatching after 2026-11-26T21:55Z and nothing said so:
-Friday 2026-11-27 should have had nine dispatches and had zero, and the day still reached
-82% coverage because GitHub happened to deliver a cron at 09:57 ET. Luck reads exactly
-like a working system until the day it doesn't.
+Which buys two more silent failures to close, both found on 2026-11-29 and both
+instructive about what "working" looks like from the outside.
 
-[trigger-watchdog.yml](.github/workflows/trigger-watchdog.yml) is the answer: it counts
-dispatches once a weekday evening and pings you, mention included, when the newest is over
-18 hours old. A healthy run sees about an hour; a day the Worker fired nothing sees 25+,
-since the previous day's last dispatch was 21:55 UTC. It is silent when the trigger is
-alive — the run log is the record — because the project's stated ceiling is two routine
-messages a day before a channel gets muted.
+**The token expires.** The Worker's PAT died around 2026-11-27 — a 90-day default on a
+token created 2026-08-29. Every dispatch from then on was rejected, which the Worker
+*does* report: nine invocations on 2026-11-29 made two subrequests each, the GitHub call
+plus a Discord alert, against one subrequest per invocation on 2026-11-26. That half of
+the design worked. Set a real expiry and put it in a calendar.
+
+**The Friday that never ran.** The cron said `55 13-21 * * 1-5`, meaning Mon–Fri.
+Cloudflare indexes day-of-week from 1 = Sunday, so it scheduled Sun–Thu. Measured over 400
+dispatches from 2026-09-24 to 2026-11-26: Mon 81, Tue 76, Wed 79, Thu 83, Sun 81, Fri **0**.
+Friday — the refund-cutoff day, the one `rules.yaml` polls at 1-minute cadence — had never
+once been dispatched since the Worker was deployed, and three months of Fridays ran on
+GitHub's cron alone at whatever coverage luck supplied (82% on 2026-11-27). Nothing looked
+wrong, because a Friday GitHub happens to cover is indistinguishable from a Friday the
+Worker covered. The cron is now `* * *`; see the note in
+[trigger/wrangler.toml](trigger/wrangler.toml) for why day-of-week is not worth naming.
+
+[trigger-watchdog.yml](.github/workflows/trigger-watchdog.yml) exists because both faults
+present identically from this repo: no dispatches. It counts them once a weekday evening
+and pings you, mention included, when the newest is over 18 hours old — a healthy run sees
+about an hour, a day that dispatched nothing sees 25+. It does not care *why*, which is the
+point: a rejected token and a day the cron never scheduled both get caught, and so does
+whatever the third cause turns out to be. It is silent when the trigger is alive — the run
+log is the record — because the project's stated ceiling is two routine messages a day
+before a channel gets muted.
 
 It is a backstop with the same weakness as everything else here: a watchdog that GitHub
 never schedules says nothing either. The weekly [heartbeat](.github/workflows/heartbeat.yml)
