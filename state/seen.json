@@ -2,9 +2,9 @@
   "day": {
     "alerts": 3,
     "date": "2026-12-04",
-    "ended": false,
+    "ended": true,
     "failures": 0,
-    "polls": 172,
+    "polls": 243,
     "started": true
   },
   "failure_streak": 0,
@@ -28,7 +28,7 @@
     "16704": "sold_out",
     "16705": "limited",
     "16786": "sold_out",
-    "16787": "limited",
+    "16787": "sold_out",
     "16788": "sold_out",
     "16789": "sold_out",
     "16790": "limited",
