@@ -2,9 +2,9 @@
   "day": {
     "alerts": 3,
     "date": "2026-12-11",
-    "ended": false,
-    "failures": 21,
-    "polls": 163,
+    "ended": true,
+    "failures": 35,
+    "polls": 220,
     "started": true
   },
   "failure_streak": 0,
@@ -21,7 +21,7 @@
   "seeded": true,
   "slots": {
     "16702": "sold_out",
-    "16703": "limited",
+    "16703": "sold_out",
     "16704": "sold_out",
     "16705": "sold_out",
     "16802": "sold_out",
@@ -32,7 +32,7 @@
     "16817": "sold_out",
     "16818": "open",
     "16819": "sold_out",
-    "16820": "limited",
+    "16820": "sold_out",
     "16821": "sold_out",
     "16822": "sold_out",
     "16833": "limited"
