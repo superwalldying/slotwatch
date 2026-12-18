@@ -1,15 +1,16 @@
 {
   "day": {
-    "alerts": 0,
+    "alerts": 1,
     "date": "2026-12-18",
-    "ended": false,
+    "ended": true,
     "failures": 0,
-    "polls": 34,
+    "polls": 241,
     "started": true
   },
   "failure_streak": 0,
   "notified": {
     "16700:reopened": "2026-12-04T18:23:27.561309+00:00",
+    "16704:reopened": "2026-12-18T16:49:58.312183+00:00",
     "16757:reopened": "2026-11-19T16:49:09.293940+00:00",
     "16773:reopened": "2026-11-25T16:24:12.852254+00:00",
     "16789:reopened": "2026-12-04T16:55:16.883087+00:00",
@@ -19,11 +20,11 @@
   },
   "seeded": true,
   "slots": {
-    "16704": "sold_out",
+    "16704": "limited",
     "16705": "sold_out",
     "16818": "sold_out",
     "16819": "sold_out",
-    "16820": "sold_out",
+    "16820": "limited",
     "16821": "sold_out",
     "16822": "sold_out",
     "16833": "sold_out"
