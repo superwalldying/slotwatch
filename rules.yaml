@@ -37,8 +37,30 @@ poll:
   # catch those too.
   # Opens at 10:00 rather than 09:00: the first hour bought little, and a narrower window
   # is cheaper to cover completely than a wider one covered half the time.
+  #
+  # --- TEMPORARY: Mon 2026-12-21 and Tue 2026-12-22 run 08:00-21:00 -----------------
+  # A new batch is expected on those two days, and a batch drop is the one event whose
+  # timing is not governed by the Friday refund cutoff - it happens whenever the venue
+  # gets round to publishing it. The two drops on record were detected at 13:51 and
+  # 16:23 ET, but that proves nothing: those are the only hours the watcher was awake.
+  # So for two days, buy the hours instead of guessing them.
+  #
+  # Revert to `[mon, tue, wed, thu] 10:00-17:00` once the batch has landed, together
+  # with the DROP WATCH rule below. Cadence stays at 3 minutes: a published batch sits
+  # there for hours, unlike a single cancellation, so there is nothing a 1-minute dense
+  # block would buy here.
+  #
+  # Coverage: a 13-hour window needs three chained jobs where the usual 7-hour one needs
+  # two. The Worker dispatches hourly 11:55-21:55 UTC, so that chain exists - the first
+  # dispatch parks before the 08:00 open and the last still holds 330 minutes of budget
+  # at 16:55 ET. If a day does come in under `coverage_floor_percent` it will say so.
   windows:
-    - days: [mon, tue, wed, thu]
+    - days: [mon, tue]
+      start: "08:00"
+      end: "21:00"
+      interval_minutes: 3
+
+    - days: [wed, thu]
       start: "10:00"
       end: "17:00"
       interval_minutes: 3
@@ -91,12 +113,16 @@ rules:
     date: any
     triggers: [new_slot, reopened]
 
-  # Beacon Advanced is sold out on every currently listed date, so a cancellation is the
-  # only way in. `reopened` only, deliberately: the "New Beacon date" rule that used to
-  # sit here and announce every fresh date was removed on 2026-08-26, when the next drop
-  # was known to be about a month out - the listing already runs to 2026-10-30, so there
-  # is nothing for a `new_slot` rule to catch until then. Add `new_slot` here when that
-  # changes, to hear about a new Advanced date without the other levels coming with it.
+  # Beacon Advanced. `new_slot` was restored on 2026-12-19, which is what the note left
+  # here on 2026-08-26 said to do "when that changes": the listing it was waiting out
+  # ran to 2026-10-30 and has since emptied completely - the tab now returns zero rows,
+  # exactly as `w50th` did. With nothing listed there is nothing that *can* reopen, so
+  # `reopened` alone had become a rule that could not fire, and a fresh Beacon date is a
+  # `new_slot`. Had the batch dropped with this rule as it stood, it would have been
+  # filtered out before it reached the notifier and the channel would have stayed quiet.
+  # Keep `new_slot` from now on: it costs one message per drop, and the cost of not
+  # having it is the entire point of this project.
+  #
   # Exact match, so this is the "Advanced" level alone - "Advanced Intermediate" is a
   # separate level and mostly has room already. To watch both, set `match: regex`.
   - name: "Beacon Advanced reopening"
@@ -104,7 +130,27 @@ rules:
     tab: beacon
     level: "Advanced"
     date: any
-    triggers: [reopened]
+    triggers: [new_slot, reopened]
+
+  # --- TEMPORARY: the wide net for the 2026-12-21/22 drop ---------------------------
+  # Every other rule in this file names a level and most name a time, matched as exact
+  # full strings (see rules.py - `match: regex` is opt-in). That is right for watching a
+  # known series: it is precise, and the strings were verified against the live page.
+  # It is wrong across a season boundary, which is exactly when those strings change. A
+  # batch at 4:30 instead of 4:00, or on Court 2 only, or under a renamed level, matches
+  # nothing and is silently dropped - and silence is indistinguishable from "nothing has
+  # dropped yet", which is the failure this rule exists to make impossible.
+  #
+  # So: no tab, no level, no time, `new_slot` only. `reopened` is left off deliberately
+  # - that is the one this file is already good at, and including it here would put
+  # every cancellation on every court in the channel.
+  #
+  # Delete this rule once the batch has landed and the narrow rules above have been
+  # updated to whatever strings the new series actually uses.
+  - name: "DROP WATCH: anything new, either tab"
+    enabled: true
+    date: any
+    triggers: [new_slot]
 
   # --- Not enabled: wider Sunday coverage -------------------------------------------
   # Court 1 at 4pm is full on every currently listed date, so the rules above may stay

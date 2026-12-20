@@ -5,9 +5,11 @@ from __future__ import annotations
 
 import datetime as dt
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 
+from slotwatch.config import load_config
 from slotwatch.models import Availability, Event, EventType, Slot, WatchRule
 from slotwatch.rules import filter_events, matches, rules_from_config
 
@@ -264,3 +266,60 @@ def test_rules_from_config_reads_the_tab_key():
 
     assert rules[0].tab == "beacon"
     assert rules[0].triggers == frozenset({EventType.NEW_SLOT})
+
+
+# --------------------------------------------------------------------------
+# The shipped rules, against a batch drop
+# --------------------------------------------------------------------------
+#
+# TEMPORARY, paired with the DROP WATCH rule in rules.yaml - delete both together once
+# the 2026-12 batch has landed and the narrow rules name the new series' real strings.
+#
+# Every other rule in that file matches `level` and `time` as exact full strings, which
+# is right for a known series and wrong across a season boundary: a batch at a new time,
+# on a different court, or under a renamed level matches nothing and is dropped before
+# the notifier sees it. A quiet channel then means "nothing dropped" and "the strings
+# moved" at once. These pin the guarantee that it cannot.
+
+
+def shipped_rules():
+    return load_config(Path(__file__).resolve().parents[1] / "rules.yaml").rules
+
+
+@pytest.mark.parametrize(
+    "description, changes",
+    [
+        ("today's series, unchanged", {}),
+        ("the block moved half an hour", {"time_raw": "4:30 pm - 8:00 pm"}),
+        ("court 2 only", {"level": "Intermediate - Court 2"}),
+        ("the level was renamed", {"level": "Intermediate/Advanced - Court 1"}),
+        ("a new Beacon date", {"tab": "beacon", "level": "Advanced", "gym": "Beacon HS"}),
+        (
+            "a Beacon level nobody has seen before",
+            {"tab": "beacon", "level": "Open Play", "gym": "Beacon HS"},
+        ),
+    ],
+)
+def test_shipped_rules_claim_any_new_slot_during_the_drop_window(description, changes):
+    events = filter_events(
+        [Event(type=EventType.NEW_SLOT, slot=slot(**changes))], shipped_rules()
+    )
+
+    assert len(events) == 1, description
+
+
+def test_the_drop_watch_rule_does_not_also_claim_every_cancellation():
+    """`reopened` is left off it deliberately. The narrow rules already cover the
+    cancellations worth hearing about, and a catch-all on `reopened` would put every
+    court in the channel - which is how a channel gets muted."""
+    events = filter_events(
+        [
+            Event(
+                type=EventType.REOPENED,
+                slot=slot(level="Intermediate - Court 2", tab="primary"),
+            )
+        ],
+        shipped_rules(),
+    )
+
+    assert events == []

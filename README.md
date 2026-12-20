@@ -6,6 +6,12 @@ recreational-session booking site.
 > **Which site?** Deliberately not recorded here. Every target detail — domain, endpoint,
 > tab identifiers, venue labels — lives in a runtime **site profile** that is never
 > committed. See [Configuration](#configuration).
+>
+> That holds on the error path too, which is the part that is easy to miss: `requests`
+> writes the host and path into the text of its own exceptions, and fetch failures are
+> logged by this public repo's Actions runs and posted to Discord as health warnings. So
+> `fetch.py` scrubs every error it raises, the same way `notify.py` scrubs the webhook
+> URL — by pattern and by the profile's literal values, with a contract test for each.
 
 ## What it actually watches for
 
@@ -132,7 +138,7 @@ venues in a committed file would defeat the point of keeping the target out of t
 
 ```bash
 python -m venv .venv && .venv/Scripts/python -m pip install -e ".[dev]"   # Windows
-pytest -q        # 315 tests, fully offline, no site profile needed
+pytest -q        # 326 tests, fully offline, no site profile needed
 pytest -m live   # opt-in canary; hits the real site once, skips without a profile
 ```
 
@@ -163,14 +169,22 @@ Exit codes: `0` success · `2` no webhook configured · `3` no site profile foun
 ## Polling schedule
 
 **Weekdays only**, 3-minute cadence inside 10:00–17:00 America/New_York, tightening to
-2 minutes on Fridays 12:00–15:00 — the target's refund rules require weekend cancellations
+1 minute on Fridays 12:00–15:00 — the target's refund rules require weekend cancellations
 by mid-afternoon Friday, so freed weekend spots cluster just before that cutoff, which is
 what makes a Mon–Fri schedule defensible.
 
-That is 140 polls on a normal weekday and 170 on a Friday. The window opens at 10:00
+That is 140 polls on a normal weekday and 260 on a Friday. The window opens at 10:00
 rather than 09:00 because the first hour bought little, and a narrower window covered
 completely beats a wider one covered half the time — see below for why that was the
 choice on offer.
+
+**Temporarily wider.** Mon 2026-12-21 and Tue 2026-12-22 run 08:00–21:00 instead, because
+a new batch of dates is expected on those days. Everything above is reasoning about
+*cancellations*, whose timing the Friday cutoff pins down; a batch drop is published
+whenever the venue gets round to it, and the only two on record were detected at 13:51
+and 16:23 ET — which proves nothing, those being the hours the watcher was awake. So for
+two days the hours are bought rather than guessed. `rules.yaml` and
+`tests/test_config.py` both carry the matching revert note.
 
 The trade it accepts: a spot freed on Saturday or Sunday morning goes unnoticed until
 Monday, by which point a weekend session has already happened. Add `sat`/`sun` to the
@@ -178,10 +192,10 @@ windows in `rules.yaml` if you'd rather cover that — sessions that have alread
 are suppressed on their own merits, so weekend polling will not start announcing blocks
 that are already over.
 
-Each poll fetches every configured tab, so with the three tabs in `rules.yaml` that is
-**~435 requests/day, roughly 18 MB** — a couple of dozen human page views, since one full
-page load pulls ~500 KB of assets. One request per tab every 3 minutes is slower than a
-person casually browsing.
+Each poll fetches every configured tab, so with the two tabs in `rules.yaml` that is
+**280 requests on a normal weekday and 520 on a Friday** — at ~42 KB a response, 12 to
+22 MB. A couple of dozen human page views, since one full page load pulls ~500 KB of
+assets. One request per tab every 3 minutes is slower than a person casually browsing.
 
 Two scheduling facts worth knowing:
 

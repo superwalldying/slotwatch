@@ -268,11 +268,21 @@ def test_next_open_returns_none_when_nothing_opens_in_the_horizon(tmp_path):
 # --------------------------------------------------------------------------
 
 
-def test_describe_schedule_collapses_contiguous_days():
-    """The shipped config is Mon-Thu + Fri, so the run should collapse to a range."""
-    shipped = load_config(Path(__file__).resolve().parents[1] / "rules.yaml")
+def test_describe_schedule_collapses_contiguous_days(tmp_path):
+    """Four contiguous days render as a range, not a list.
 
-    assert "Mon-Thu" in describe_schedule(shipped)
+    Built here rather than read from the shipped rules.yaml. This test is about the
+    rendering; which days are grouped together is a scheduling decision that changes -
+    the shipped file is split Mon-Tue / Wed-Thu while the 2026-12 drop window is open -
+    and a test of `describe_schedule` should not fail because the schedule moved.
+    """
+    path = tmp_path / "rules.yaml"
+    path.write_text(
+        YAML.replace("[mon, tue, wed, thu, sat, sun]", "[mon, tue, wed, thu]"),
+        encoding="utf-8",
+    )
+
+    assert "Mon-Thu" in describe_schedule(load_config(path))
 
 
 def test_describe_schedule_lists_non_contiguous_days_individually(config):
@@ -408,20 +418,44 @@ def shipped():
     return load_config(Path(__file__).resolve().parents[1] / "rules.yaml")
 
 
-def test_shipped_window_opens_at_ten():
-    """Pins the narrowed window. The cron band in poll.yml is chosen around it, so a
-    change here without a matching change there quietly loses coverage."""
-    assert {w.start for w in shipped().poll.windows} == {dt.time(10, 0)}
-    assert {w.end for w in shipped().poll.windows} == {dt.time(17, 0)}
+def test_shipped_window_hours():
+    """Pins the shipped hours. Both dispatch bands - poll.yml's cron and the Cloudflare
+    Worker's in trigger/wrangler.toml - are sized around these, so a change here without
+    a matching change there quietly loses coverage. That is what this test is for: it is
+    expected to fail when the window moves, and the fix is to check the bands and then
+    update it.
+
+    08:00/21:00 is the TEMPORARY Mon-Tue drop window (see rules.yaml). When that is
+    reverted this goes back to a single {10:00} / {17:00} pair.
+    """
+    assert {w.start for w in shipped().poll.windows} == {dt.time(8, 0), dt.time(10, 0)}
+    assert {w.end for w in shipped().poll.windows} == {dt.time(17, 0), dt.time(21, 0)}
 
 
 def test_shipped_half_nine_is_no_longer_watched():
-    assert interval_at(shipped(), utc(2026, 7, 27, 13, 30)) is None  # Mon 09:30 EDT
-    assert interval_at(shipped(), utc(2026, 7, 27, 14, 0)) is not None  # Mon 10:00 EDT
+    # Wednesday: Mon and Tue are temporarily widened, so the standard open is checked on
+    # a day that still has it.
+    assert interval_at(shipped(), utc(2026, 7, 29, 13, 30)) is None  # Wed 09:30 EDT
+    assert interval_at(shipped(), utc(2026, 7, 29, 14, 0)) is not None  # Wed 10:00 EDT
+
+
+def test_shipped_monday_is_temporarily_widened_for_the_drop():
+    """TEMPORARY, paired with the Mon-Tue window in rules.yaml - delete both together.
+
+    A batch drop is the one event not governed by the Friday refund cutoff, so unlike a
+    cancellation its hour is unknown. These are the hours bought to cover that: 08:00 and
+    20:00 Eastern are both inside the window on a Monday and outside it on a Wednesday.
+    """
+    assert interval_at(shipped(), utc(2026, 7, 27, 12, 0)) is not None  # Mon 08:00 EDT
+    assert interval_at(shipped(), utc(2026, 7, 28, 0, 0)) is not None  # Mon 20:00 EDT
+    assert interval_at(shipped(), utc(2026, 7, 27, 11, 0)) is None  # Mon 07:00 EDT
+    assert interval_at(shipped(), utc(2026, 7, 29, 12, 0)) is None  # Wed 08:00 EDT
 
 
 def test_shipped_daily_poll_targets():
     """The denominator in every end-of-day report. 7h at 3 min, and Friday's dense
     12:00-15:00 stretch at 1 min buying 120 extra polls."""
-    assert expected_polls(shipped(), dt.date(2026, 7, 27)) == 140  # Mon
+    assert expected_polls(shipped(), dt.date(2026, 7, 29)) == 140  # Wed
     assert expected_polls(shipped(), dt.date(2026, 7, 31)) == 260  # Fri
+    # TEMPORARY: 13h at 3 min, the Mon-Tue drop window.
+    assert expected_polls(shipped(), dt.date(2026, 7, 27)) == 260  # Mon
