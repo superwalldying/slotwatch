@@ -8,9 +8,13 @@ leaky - not exhaustive coverage of requests' own behaviour.
 from __future__ import annotations
 
 import pytest
+import requests
 import responses
 
+from urllib.parse import urlsplit
+
 from slotwatch.fetch import FetchError, fetch_tab
+from slotwatch.fetch import redact as redact_fetch_error
 from slotwatch.notify import NotifyError, redact, send
 
 from .conftest import SITE
@@ -88,6 +92,54 @@ def test_fetch_does_not_retry_a_client_error():
         fetch_tab(PRIMARY, SITE, retries=3, sleep=no_sleep)
 
     assert len(responses.calls) == 1
+
+
+# The site profile is a secret so that this public repo never names the target. These
+# two guard the way back out: requests writes the host and path into the text of its own
+# exceptions, and fetch errors are logged by public Actions runs and posted to Discord.
+
+
+def test_redact_scrubs_the_shapes_requests_actually_emits():
+    host = urlsplit(SITE.ajax_url).hostname
+    path = urlsplit(SITE.ajax_url).path
+
+    samples = [
+        f"HTTPSConnectionPool(host='{host}', port=443): Read timed out. (read timeout=20)",
+        f"HTTPSConnectionPool(host='{host}', port=443): Max retries exceeded with "
+        f"url: {path} (Caused by NewConnectionError('name resolution failed'))",
+        f"posting to {SITE.ajax_url} blew up",
+    ]
+
+    for sample in samples:
+        cleaned = redact_fetch_error(sample, SITE)
+        assert host not in cleaned, sample
+        assert path not in cleaned, sample
+        # Scrubbed, not emptied: the reason for the failure is the point of the log line.
+        assert "[redacted]" in cleaned
+
+
+def test_redact_leaves_a_message_with_nothing_to_hide_alone():
+    assert redact_fetch_error("primary: HTTP 503", SITE) == "primary: HTTP 503"
+
+
+@responses.activate
+def test_a_fetch_error_never_names_the_watched_site():
+    host = urlsplit(SITE.ajax_url).hostname
+    boom = requests.exceptions.ReadTimeout(
+        f"HTTPSConnectionPool(host='{host}', port=443): Read timed out. (read timeout=20)"
+    )
+    for _ in range(2):
+        responses.add(responses.POST, SITE.ajax_url, body=boom)
+
+    with pytest.raises(FetchError) as caught:
+        fetch_tab(PRIMARY, SITE, retries=2, sleep=no_sleep)
+
+    message = str(caught.value)
+    assert host not in message
+    assert urlsplit(SITE.ajax_url).path not in message
+    # Our own tab key is not the site's business to keep - rules.yaml names it in public.
+    assert "primary" in message
+    assert "timed out" in message
 
 
 def test_every_tab_has_a_distinct_buttonid_filterid_pair():

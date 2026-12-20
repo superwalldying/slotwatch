@@ -10,13 +10,22 @@ alternative path.
 Kept deliberately gentle: one request per poll, honest User-Agent (verified acceptable -
 no browser impersonation needed), jittered intervals, exponential backoff, and no retries
 on 4xx. Target details come from the runtime site profile (see site.py), never from here.
+
+And never from here on the way *out* either. requests puts the host and path into the
+text of its own exceptions - `HTTPSConnectionPool(host='...', port=443): Read timed out`
+- and this module's errors are logged by a public repository's Actions runs and posted
+to Discord as scraper-health warnings. The site profile is a secret precisely so the
+repo does not name the target; an error message that names it anyway undoes that. So
+every error raised here is scrubbed, the same way notify.py scrubs the webhook URL.
 """
 
 from __future__ import annotations
 
 import random
+import re
 import time
 from typing import Callable
+from urllib.parse import urlsplit
 
 import requests
 
@@ -25,6 +34,43 @@ from .site import Site, Tab
 DEFAULT_TIMEOUT = 20
 DEFAULT_RETRIES = 3
 DEFAULT_BACKOFF = 2.0
+
+
+REDACTED = "[redacted]"
+
+# Two shapes cover what requests and urllib3 actually emit; the third is a catch-all for
+# a bare URL appearing in some exception text neither of them was measured producing.
+_HOST_RE = re.compile(r"""host\s*=\s*['"][^'"]*['"]""", re.IGNORECASE)
+_URL_FIELD_RE = re.compile(r"url:\s*\S+", re.IGNORECASE)
+_URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
+
+
+def _profile_values(site: Site) -> list[str]:
+    """The strings from the site profile that must never appear in a log line.
+
+    Belt and braces alongside the patterns above: a regex can only scrub the shapes it
+    was written for, while these are the literal values, whatever text they turn up in.
+    Longest first so a replacement can't strand a fragment of a longer one. Anything of
+    three characters or less is dropped - a path of "/" would otherwise rewrite every
+    slash in the message.
+    """
+    values: set[str] = set()
+    for url in (site.ajax_url, site.referer, site.book_url):
+        if not url:
+            continue
+        parts = urlsplit(url)
+        values.update({parts.netloc, parts.hostname or "", parts.path})
+    return sorted((v for v in values if len(v) > 3), key=len, reverse=True)
+
+
+def redact(text: str, site: Site | None = None) -> str:
+    """Strip the watched site's identity out of an error message."""
+    if site is not None:
+        for value in _profile_values(site):
+            text = text.replace(value, REDACTED)
+    text = _HOST_RE.sub(f"host='{REDACTED}'", text)
+    text = _URL_FIELD_RE.sub(f"url: {REDACTED}", text)
+    return _URL_RE.sub(REDACTED, text)
 
 
 class FetchError(RuntimeError):
@@ -85,7 +131,10 @@ def fetch_tab(
                 # Jitter keeps repeated failures from hammering in lockstep.
                 sleep(backoff * (2 ** (attempt - 1)) * random.uniform(0.5, 1.5))
 
-        raise FetchError(f"{tab.key}: giving up after {retries} attempts ({last_error})")
+        raise FetchError(
+            f"{tab.key}: giving up after {retries} attempts "
+            f"({redact(str(last_error), site)})"
+        )
     finally:
         if owned:
             session.close()
