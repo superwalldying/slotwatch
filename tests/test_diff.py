@@ -105,8 +105,9 @@ def test_new_bookable_slots_emit_new_slot(warm, new_date):
     assert all(e.previous is None for e in events)
 
 
-def test_new_but_sold_out_slot_is_recorded_without_pinging(warm, live):
-    """An unseen game_id that is already full is not news."""
+def test_new_but_sold_out_slot_is_a_listing_not_an_opening(warm, live):
+    """An unseen game_id that is already full is a LISTED event - the heads-up that a
+    batch is being published - never an opening. Rules opt in to hearing it."""
     extra = live.slots[0].__class__(
         game_id="99999",
         date_raw="Sun 08/30",
@@ -121,7 +122,8 @@ def test_new_but_sold_out_slot_is_recorded_without_pinging(warm, live):
     )
     result = ParseResult(slots=live.slots + (extra,))
 
-    assert diff(warm, result, now=NOW) == []
+    events = diff(warm, result, now=NOW)
+    assert [(e.type, e.slot.game_id) for e in events] == [(EventType.LISTED, "99999")]
     assert "99999" in record(warm, result, now=NOW).slots
 
 

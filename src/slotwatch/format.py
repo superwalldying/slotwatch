@@ -9,8 +9,11 @@ details live in this file.
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import re
+from statistics import median
+from urllib.parse import quote
 
 from .models import Availability, Event, EventType
 
@@ -44,6 +47,53 @@ MAX_EMBEDS = 10
 
 # Leave room for the truncation notice and the tab hint.
 _DESCRIPTION_BUDGET = 3500
+# Discord's cap on all embeds together, less room for the message text that payload_size
+# also counts (CONTENT_LIMIT bounds it, but a real summary line is far shorter).
+_TOTAL_BUDGET = TOTAL_LIMIT - 300
+# Never squeeze a tab below a few rows, whatever else is in the message.
+_MIN_DESCRIPTION_BUDGET = 600
+
+# The booking form refuses more than this many rows at once ("You may select up to 4
+# dates"), so a combined checkout link never carries more.
+CHECKOUT_MAX_ROWS = 4
+_FORM_VALUE_RE = re.compile(r"\d+#\d+#\d+(?:\.\d+)?")
+
+
+def checkout_link(
+    base: str | None, slots, *, game_type: int = 1, review: bool = False
+) -> str | None:
+    """Link to docs/go.html that checks out these rows in one tap, or None.
+
+    Carries only the rows' checkbox values and the form's game type. No name, no email
+    and no site: the page reads those from setup done once in your own browser, so a
+    forwarded alert hands nobody your details, and the link cannot point the page at
+    some other site. Rows without a well-formed value are left out rather than sent
+    to a form that would reject them.
+    """
+    if not base:
+        return None
+    values = [
+        slot.form_value for slot in slots
+        if _FORM_VALUE_RE.fullmatch(getattr(slot, "form_value", "") or "")
+    ][:CHECKOUT_MAX_ROWS]
+    if not values:
+        return None
+    fragment = "g=" + ",".join(quote(v, safe="") for v in values) + f"&t={int(game_type)}"
+    if review:
+        fragment += "&review=1"
+    return f"{base.split('#', 1)[0]}#{fragment}"
+
+
+def checkout_setup_link(base: str | None, checkout_url: str | None) -> str | None:
+    """Link that opens go.html's setup screen with the form's address filled in.
+
+    Setup still needs your name and email and an explicit Save, and only setup ever
+    sets the address - a checkout link cannot - so this is a convenience, not a way
+    for a link to redirect the page.
+    """
+    if not base or not checkout_url:
+        return None
+    return f"{base.split('#', 1)[0]}#setup={quote(checkout_url, safe='')}"
 
 
 def classify_mention(value: str | None) -> str:
@@ -132,14 +182,20 @@ def _fee(slot) -> str:
     return f"${slot.fee}" if slot.fee is not None else "$?"
 
 
-def _slot_line(event: Event) -> str:
+def _slot_line(event: Event, link: str | None = None) -> str:
     slot = event.slot
     head = f"**{slot.date_raw}** · {slot.level} · {slot.time_raw} · {_fee(slot)}"
     now = describe_availability(slot)
-    if event.type is EventType.REOPENED and event.previous is not None:
+    if event.type is EventType.LISTED:
+        tail = "↳ listed, **not open yet**"
+    elif event.type is EventType.REOPENED and event.previous is not None:
         tail = f"↳ was {_previous_text(event.previous)} → now **{now}**"
+    elif event.type is EventType.NEW_SLOT and event.previous is not None:
+        tail = f"↳ just released → **{now}**"
     else:
         tail = f"↳ newly listed → **{now}**"
+    if link:
+        tail += f" · [⚡ Checkout]({link})"
     return f"{head}\n{tail}"
 
 
@@ -147,14 +203,14 @@ def _previous_text(previous: Availability) -> str:
     return "Sold Out" if previous is Availability.SOLD_OUT else str(previous)
 
 
-def _join_within_budget(lines: list[str]) -> str:
+def _join_within_budget(lines: list[str], budget: int = _DESCRIPTION_BUDGET) -> str:
     """Fit as many whole entries as possible, then say what was left out."""
     kept: list[str] = []
     used = 0
     for index, line in enumerate(lines):
         addition = len(line) + 2
         remaining = len(lines) - index
-        if used + addition > _DESCRIPTION_BUDGET:
+        if used + addition > budget:
             kept.append(f"_…and {remaining} more_")
             break
         kept.append(line)
@@ -163,12 +219,46 @@ def _join_within_budget(lines: list[str]) -> str:
 
 
 def _slot_embed(
-    events: list[Event], tab_label: str = TAB_LABEL, book_url: str = BOOK_URL
+    events: list[Event],
+    tab_label: str = TAB_LABEL,
+    book_url: str = BOOK_URL,
+    *,
+    checkout_base: str | None = None,
+    game_type: int = 1,
+    budget: int = _DESCRIPTION_BUDGET,
 ) -> dict:
-    reopened = sum(1 for e in events if e.type is EventType.REOPENED)
-    title = ("🔔 Slot opened — " if reopened else "🔔 New slots — ") + tab_label
+    opening = [e for e in events if e.type is not EventType.LISTED]
+    reopened = sum(1 for e in opening if e.type is EventType.REOPENED)
+    if not opening:
+        title = "🗓️ New dates listed, not open yet — " + tab_label
+    elif reopened:
+        title = "🔔 Slot opened — " + tab_label
+    else:
+        title = "🔔 New slots — " + tab_label
 
-    description = _join_within_budget([_slot_line(e) for e in events])
+    lines = [
+        _slot_line(
+            e,
+            None if e.type is EventType.LISTED
+            else checkout_link(checkout_base, [e.slot], game_type=game_type),
+        )
+        for e in events
+    ]
+    description = _join_within_budget(lines, budget)
+
+    combined = checkout_link(
+        checkout_base, [e.slot for e in opening], game_type=game_type
+    ) if len(opening) > 1 else None
+    if combined:
+        count = min(len(opening), CHECKOUT_MAX_ROWS)
+        extra = " (the site's limit)" if len(opening) > CHECKOUT_MAX_ROWS else ""
+        description += f"\n\n**[⚡ Check out the first {count} in one tap]({combined})**{extra}"
+
+    if not opening:
+        description += (
+            "\n\nA batch is being published. You'll be pinged again the moment any of "
+            "these open."
+        )
     if book_url:
         description += f"\n\n[Book now]({book_url}) — then click the **{tab_label}** tab."
     else:
@@ -211,6 +301,8 @@ def build_payload(
     tab_display: dict[str, tuple[str, str]] | None = None,
     username: str | None = None,
     avatar_url: str | None = None,
+    checkout_base: str | None = None,
+    game_types: dict[str, int] | None = None,
 ) -> dict | None:
     """One payload for the whole batch, or None when there is nothing to say.
 
@@ -225,23 +317,40 @@ def build_payload(
     slot_events = [e for e in events if e.type is not EventType.HEALTH and e.slot]
     health_events = [e for e in events if e.type is EventType.HEALTH]
 
-    embeds: list[dict] = []
-
     # Preserve first-seen tab order so the output is deterministic.
     groups: dict[str, list[Event]] = {}
     for event in slot_events:
         groups.setdefault(event.slot.tab, []).append(event)
 
-    for tab_key, group in groups.items():
-        label, url = tab_label, book_url
-        if tab_display and tab_key in tab_display:
-            label, url = tab_display[tab_key]
-        embeds.append(_slot_embed(group, label, url))
+    def render(budget: int) -> list[dict]:
+        embeds: list[dict] = []
+        for tab_key, group in groups.items():
+            label, url = tab_label, book_url
+            if tab_display and tab_key in tab_display:
+                label, url = tab_display[tab_key]
+            embeds.append(
+                _slot_embed(
+                    group, label, url,
+                    checkout_base=checkout_base,
+                    game_type=(game_types or {}).get(tab_key, 1),
+                    budget=budget,
+                )
+            )
+        if health_events:
+            embeds.append(_health_embed(health_events))
+        return embeds[:MAX_EMBEDS]
 
-    if health_events:
-        embeds.append(_health_embed(health_events))
-
-    payload: dict = {"embeds": embeds[:MAX_EMBEDS]}
+    # Each embed fits its own limit, but Discord also caps the *sum* across embeds, and
+    # rejects the whole message past it. A rejected alert is not recorded, so it would be
+    # retried - and rejected - on every poll for as long as the batch stayed listed. That
+    # is most likely on exactly the day that matters: a drop on two tabs at once, where
+    # every row of both is news. So shrink each tab's share until the whole message fits;
+    # every embed still ends with "...and N more" and its booking links.
+    budget = _DESCRIPTION_BUDGET
+    payload: dict = {"embeds": render(budget)}
+    while payload_size(payload) > _TOTAL_BUDGET and budget > _MIN_DESCRIPTION_BUDGET:
+        budget = max(int(budget * 0.8), _MIN_DESCRIPTION_BUDGET)
+        payload = {"embeds": render(budget)}
 
     summary = _summary(slot_events, health_events)
     if len(groups) > 1 and tab_display:
@@ -260,10 +369,13 @@ def _summary(slot_events: list[Event], health_events: list[Event]) -> str:
     parts = []
     reopened = sum(1 for e in slot_events if e.type is EventType.REOPENED)
     new = sum(1 for e in slot_events if e.type is EventType.NEW_SLOT)
+    listed = sum(1 for e in slot_events if e.type is EventType.LISTED)
     if reopened:
         parts.append(f"{reopened} slot{'s' if reopened != 1 else ''} reopened")
     if new:
         parts.append(f"{new} new slot{'s' if new != 1 else ''}")
+    if listed:
+        parts.append(f"{listed} new date{'s' if listed != 1 else ''} listed, not open yet")
     if health_events:
         parts.append("scraper health warning")
     return " · ".join(parts)
@@ -283,6 +395,8 @@ def build_test_ping(
     mention: str | None = None,
     username: str | None = None,
     avatar_url: str | None = None,
+    checkout_setup: str | None = None,
+    checkout_preview: str | None = None,
 ) -> dict:
     """Deploy-check message: proves secrets, site profile, parsing and Discord all work.
 
@@ -319,6 +433,14 @@ def build_test_ping(
 
     if schedule:
         lines.append(f"Polling: {schedule}")
+
+    if checkout_setup or checkout_preview:
+        links = []
+        if checkout_setup:
+            links.append(f"[set up this browser]({checkout_setup})")
+        if checkout_preview:
+            links.append(f"[preview a filled form]({checkout_preview}) (never submits)")
+        lines.append("One-tap checkout: " + " · ".join(links))
 
     status = "passed" if healthy else "FAILED"
     embed = {
@@ -390,8 +512,14 @@ def build_day_end(
     mention: str | None = None,
     username: str | None = None,
     avatar_url: str | None = None,
+    filled: list[dt.timedelta] | None = None,
+    releases: int = 0,
 ) -> dict:
     """Closing heartbeat: what the day actually cost, against what it was meant to.
+
+    `filled` is how long each opening that sold out today stayed open, as the polls
+    saw it. That is the number that says whether a spot is lost in seconds (another
+    bot) or minutes (other people) - and so what is worth building next.
 
     Polls-versus-expected is the number that matters. A day of silence means "nothing
     opened up" only if the bot was actually looking; 41 polls out of 160 means most of
@@ -422,6 +550,8 @@ def build_day_end(
         f"Alerts sent today: **{alerts}**."
         + ("" if alerts else " (Expected on most days — matching slots are usually full.)")
     )
+    if filled:
+        lines.append(_filled_line(filled, releases))
 
     if degraded:
         lines.append(
@@ -448,6 +578,37 @@ def build_day_end(
     if mention:
         payload["allowed_mentions"] = {"parse": ["users"]}
     return _apply_identity(payload, username, avatar_url)
+
+
+def describe_duration(span: dt.timedelta) -> str:
+    """"<1 min", "4 min", "2 h 5 min" - minutes are the resolution that matters here."""
+    minutes = int(span.total_seconds() // 60)
+    if minutes < 1:
+        return "<1 min"
+    if minutes < 60:
+        return f"{minutes} min"
+    hours, rest = divmod(minutes, 60)
+    return f"{hours} h {rest} min" if rest else f"{hours} h"
+
+
+def _filled_line(filled: list[dt.timedelta], releases: int) -> str:
+    """One line on how fast spots went. Measured poll to poll, so each figure is from
+    the first poll that saw the row open to the first that saw it full again - an upper
+    bound on how long it was really there, give or take one interval."""
+    ordered = sorted(filled)
+    count = len(ordered)
+    text = f"Openings that filled today: **{count}**"
+    if count == 1:
+        text += f" — gone within {describe_duration(ordered[0])}."
+    else:
+        middle = dt.timedelta(seconds=median(s.total_seconds() for s in ordered))
+        text += (
+            f" — fastest {describe_duration(ordered[0])}, "
+            f"median {describe_duration(middle)}."
+        )
+    if releases:
+        text += f" {releases} of them {'was a' if releases == 1 else 'were'} new release{'s' if releases != 1 else ''}."
+    return text
 
 
 def to_json(payload: dict) -> str:

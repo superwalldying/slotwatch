@@ -67,6 +67,13 @@ class PollConfig:
     windows: tuple[Window, ...] = ()
     jitter_seconds: int = 20
     failure_threshold: int = 3
+    # Cadence for every hour outside the windows, any day. None means "don't poll
+    # outside the windows", which was the only behaviour before 2026-12. Exists because
+    # a batch drop is published whenever the venue gets round to it: the 2026-10-14
+    # Sunday batch was listed overnight, and by the first in-window poll every wanted
+    # date was already full. Polls made here are deliberately not counted against the
+    # day's schedule - see main.run.
+    drop_watch: dt.timedelta | None = None
 
 
 @dataclass(frozen=True)
@@ -85,6 +92,10 @@ class NotifyConfig:
     # Coverage below this share of the expected polls escalates the closing ping to a
     # mention. Routine days stay silent; a day the scheduler mostly dropped does not.
     coverage_floor_percent: int = 75
+    # Where docs/go.html is served (GitHub Pages). When set, every bookable alert row
+    # carries a one-tap checkout link. Holds no target details: the page learns where
+    # to post from setup done once in your own browser.
+    checkout_link_base: str | None = None
 
 
 @dataclass(frozen=True)
@@ -103,6 +114,24 @@ def _time(value: Any, label: str) -> dt.time:
         raise ValueError(f"{label} must look like HH:MM, got {value!r}") from exc
 
 
+def _interval(entry: dict[str, Any], default_minutes: float | None = 10):
+    """`interval_seconds` or `interval_minutes`, whichever the entry gives.
+
+    Seconds exist because the cadence went below a minute in 2026-12 and
+    `interval_minutes: 0.5` reads like a typo. A zero or negative value is loaded as
+    given rather than refused: a rules.yaml edited from a phone must not take the
+    poller down. expected_polls reports it as a visibly wrong number, and main.run
+    floors every sleep at MIN_SLEEP so it cannot turn into a request storm either.
+    """
+    if entry.get("interval_seconds") is not None:
+        return dt.timedelta(seconds=float(entry["interval_seconds"]))
+    if entry.get("interval_minutes") is not None:
+        return dt.timedelta(minutes=float(entry["interval_minutes"]))
+    if default_minutes is None:
+        return None
+    return dt.timedelta(minutes=default_minutes)
+
+
 def _window(entry: dict[str, Any]) -> Window:
     days = set()
     for name in entry.get("days") or list(_DAY_NAMES):
@@ -116,14 +145,10 @@ def _window(entry: dict[str, Any]) -> Window:
         days=frozenset(days),
         start=_time(entry.get("start", "00:00"), "window start"),
         end=_time(entry.get("end", "23:59"), "window end"),
-        interval=dt.timedelta(minutes=float(entry.get("interval_minutes", 10))),
+        interval=_interval(entry),
         dense_start=_time(dense["start"], "dense start") if dense.get("start") else None,
         dense_end=_time(dense["end"], "dense end") if dense.get("end") else None,
-        dense_interval=(
-            dt.timedelta(minutes=float(dense["interval_minutes"]))
-            if dense.get("interval_minutes")
-            else None
-        ),
+        dense_interval=_interval(dense, default_minutes=None) if dense else None,
     )
 
 
@@ -152,6 +177,7 @@ def load_config(path: str | Path, *, known_tabs: set[str] | None = None) -> Conf
         windows=tuple(_window(w) for w in (poll_raw.get("windows") or [])),
         jitter_seconds=int(poll_raw.get("jitter_seconds", 20)),
         failure_threshold=int(poll_raw.get("failure_threshold", 3)),
+        drop_watch=_drop_watch(poll_raw.get("drop_watch_minutes")),
     )
 
     notify = NotifyConfig(
@@ -162,9 +188,23 @@ def load_config(path: str | Path, *, known_tabs: set[str] | None = None) -> Conf
         avatar_url=(str(notify_raw["avatar_url"]) if notify_raw.get("avatar_url") else None),
         daily_summary=bool(notify_raw.get("daily_summary", True)),
         coverage_floor_percent=int(notify_raw.get("coverage_floor_percent", 75)),
+        checkout_link_base=(
+            str(notify_raw["checkout_link_base"]).strip()
+            if notify_raw.get("checkout_link_base")
+            else None
+        ),
     )
 
     return Config(poll=poll, notify=notify, rules=rules_from_config(raw.get("rules")))
+
+
+def _drop_watch(value: Any) -> dt.timedelta | None:
+    """Off when absent, false or non-positive - never an error, for the same reason
+    as _interval: a config typo must not stop the in-window polling too."""
+    if value is None or value is False:
+        return None
+    interval = dt.timedelta(minutes=float(value))
+    return interval if interval > dt.timedelta(0) else None
 
 
 def local_now(config: Config, now: dt.datetime) -> dt.datetime:
@@ -269,25 +309,37 @@ def _format_days(days: frozenset[int]) -> str:
     return ", ".join(_DAY_ABBR[d] for d in ordered)
 
 
+def format_interval(interval: dt.timedelta) -> str:
+    """"30s", "90s", "3 min". Whole minutes read as minutes; anything else as seconds.
+
+    The old rendering floored to whole minutes, which would have announced a 30-second
+    cadence as "every 0 min" in the very deploy check meant to confirm it.
+    """
+    seconds = interval.total_seconds()
+    if seconds >= 60 and seconds % 60 == 0:
+        return f"{int(seconds // 60)} min"
+    return f"{seconds:g}s"
+
+
 def describe_schedule(config: Config) -> str:
     """Human-readable schedule, for the deploy-check message."""
     if not config.poll.windows:
-        mins = int(DEFAULT_INTERVAL.total_seconds() // 60)
-        return f"always, every {mins} min"
+        return f"always, every {format_interval(DEFAULT_INTERVAL)}"
 
     parts = []
     for window in config.poll.windows:
-        mins = int(window.interval.total_seconds() // 60)
         text = (
             f"{_format_days(window.days)} "
             f"{window.start.strftime('%H:%M')}-{window.end.strftime('%H:%M')} "
-            f"every {mins} min"
+            f"every {format_interval(window.interval)}"
         )
         if window.dense_interval and window.dense_start and window.dense_end:
-            dense_mins = int(window.dense_interval.total_seconds() // 60)
             text += (
-                f" ({dense_mins} min {window.dense_start.strftime('%H:%M')}"
+                f" ({format_interval(window.dense_interval)} "
+                f"{window.dense_start.strftime('%H:%M')}"
                 f"-{window.dense_end.strftime('%H:%M')})"
             )
         parts.append(text)
+    if config.poll.drop_watch:
+        parts.append(f"all other hours every {format_interval(config.poll.drop_watch)}")
     return " · ".join(parts) + f" — {config.poll.timezone}"

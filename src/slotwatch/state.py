@@ -12,12 +12,25 @@ import json
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from .models import Event, ParseResult
+from .models import Availability, Event, ParseResult
 
 STATE_VERSION = 1
 
 # Keep the file bounded without losing anything that still matters.
 NOTIFIED_RETENTION = dt.timedelta(days=30)
+
+# A row first seen full that opens within this long is a *release* - the venue
+# publishing a batch as sold out and opening it later - rather than a cancellation.
+# Both drops on record did this: 2026-10-13 listed at 15:30 and opened ~16:00, and the
+# 10-14 Sunday batch was listed overnight with two rows opening at 10:57. 48 hours
+# allows for a batch listed one day and opened the next; a cancellation inside that
+# span is rare, and announcing one as a release costs nothing.
+RELEASE_WINDOW = dt.timedelta(hours=48)
+
+# How long finished openings are kept, and a hard cap so a busy season cannot grow
+# the committed file without bound.
+LIFETIME_RETENTION = dt.timedelta(days=60)
+LIFETIME_CAP = 500
 
 
 @dataclass(frozen=True)
@@ -49,10 +62,34 @@ class State:
     notified: dict[str, str] = field(default_factory=dict)  # dedup_key -> ISO ts
     failure_streak: int = 0
     day: DayState = field(default_factory=DayState)
+    # game_id -> ISO ts of first sighting, for rows first seen full and not yet open.
+    # What tells a release apart from a cancellation; see RELEASE_WINDOW.
+    listed: dict[str, str] = field(default_factory=dict)
+    # game_id -> {tab, opened, last_open, listed}: rows currently open, from the poll
+    # that first saw them open. Only openings actually watched begin here, so a row
+    # that was already open when tracking started has no entry - its start is unknown.
+    openings: dict[str, dict] = field(default_factory=dict)
+    # Finished openings: the same fields plus gone_by, the first poll that saw the row
+    # full again. The answer to "how fast do spots go" - which decides whether polling
+    # faster or booking automatically is worth anything.
+    lifetimes: list[dict] = field(default_factory=list)
 
     @property
     def is_cold(self) -> bool:
         return not self.seeded
+
+
+def is_release(state: State, game_id: str, *, now: dt.datetime) -> bool:
+    """Whether a row opening now is a batch being released rather than a cancellation."""
+    first_seen = _parse_ts(state.listed.get(game_id, ""))
+    return first_seen is not None and now - first_seen <= RELEASE_WINDOW
+
+
+def _bookable(value: str | None) -> bool:
+    try:
+        return value is not None and Availability(value).is_bookable
+    except ValueError:
+        return False
 
 
 def record(state: State, result: ParseResult, *, now: dt.datetime) -> State:
@@ -68,7 +105,69 @@ def record(state: State, result: ParseResult, *, now: dt.datetime) -> State:
     observed = {slot.game_id: str(slot.availability) for slot in result.slots}
     # With anomalies present, some rows were skipped - merge so they aren't forgotten.
     slots = {**state.slots, **observed} if result.anomalies else observed
-    return replace(state, seeded=True, slots=slots, failure_streak=0)
+    listed, openings, lifetimes = _track_openings(state, result, now=now)
+    return replace(
+        state, seeded=True, slots=slots, failure_streak=0,
+        listed=listed, openings=openings, lifetimes=lifetimes,
+    )
+
+
+def _track_openings(
+    state: State, result: ParseResult, *, now: dt.datetime
+) -> tuple[dict[str, str], dict[str, dict], list[dict]]:
+    """Advance listed/openings/lifetimes by one observation. Pure.
+
+    Only transitions actually seen start an opening. A cold start knows nothing about
+    when the current rows were listed or opened, so it records nothing here.
+    """
+    listed = dict(state.listed)
+    openings = {key: dict(value) for key, value in state.openings.items()}
+    lifetimes = list(state.lifetimes)
+    stamp = now.isoformat()
+
+    if not state.is_cold:
+        for slot in result.slots:
+            key = slot.game_id
+            previous = state.slots.get(key)
+            bookable = slot.availability.is_bookable
+
+            if bookable:
+                if key in openings:
+                    openings[key]["last_open"] = stamp
+                elif previous is None or not _bookable(previous):
+                    release = previous is not None and is_release(state, key, now=now)
+                    openings[key] = {
+                        "tab": slot.tab,
+                        "opened": stamp,
+                        "last_open": stamp,
+                        "listed": listed.get(key) if release else None,
+                    }
+                listed.pop(key, None)
+            elif previous is None:
+                listed[key] = stamp
+            elif key in openings and slot.availability is Availability.SOLD_OUT:
+                lifetimes.append({**openings.pop(key), "game_id": key, "gone_by": stamp})
+
+        if not result.anomalies:
+            # A clean page is the full listing: an opening that is no longer on it aged
+            # off the window or was withdrawn, which is not the same as being taken.
+            present = {slot.game_id for slot in result.slots}
+            openings = {k: v for k, v in openings.items() if k in present}
+
+    listed = {
+        key: ts for key, ts in listed.items()
+        if (first := _parse_ts(ts)) is not None and now - first <= RELEASE_WINDOW
+    }
+    return listed, openings, _prune_lifetimes(lifetimes, now=now)
+
+
+def _prune_lifetimes(lifetimes: list[dict], *, now: dt.datetime) -> list[dict]:
+    cutoff = now - LIFETIME_RETENTION
+    kept = [
+        entry for entry in lifetimes
+        if (gone := _parse_ts(str(entry.get("gone_by", "")))) is None or gone >= cutoff
+    ]
+    return kept[-LIFETIME_CAP:]
 
 
 def record_failure(state: State) -> State:
@@ -142,6 +241,22 @@ def merge(mine: State, theirs: State) -> State:
     for key, ts in mine.notified.items():
         notified[key] = _later(notified.get(key), ts)
 
+    # First sighting is the earliest either side saw, so the release window is never
+    # stretched by a run that merely noticed the row later.
+    listed = dict(theirs.listed)
+    for key, ts in mine.listed.items():
+        listed[key] = _earlier(listed.get(key), ts)
+
+    lifetimes = _merge_lifetimes(mine.lifetimes, theirs.lifetimes)
+    # `mine` has the newer view of what is open, but an opening only the other run saw
+    # is kept - unless a finished lifetime from either side has already closed it.
+    closed = {(entry.get("game_id"), entry.get("opened")) for entry in lifetimes}
+    openings = {
+        key: value
+        for key, value in {**theirs.openings, **mine.openings}.items()
+        if (key, value.get("opened")) not in closed
+    }
+
     return State(
         version=max(mine.version, theirs.version),
         seeded=mine.seeded or theirs.seeded,
@@ -149,7 +264,18 @@ def merge(mine: State, theirs: State) -> State:
         notified=notified,
         failure_streak=max(mine.failure_streak, theirs.failure_streak),
         day=_merge_day(mine.day, theirs.day),
+        listed=listed,
+        openings=openings,
+        lifetimes=lifetimes,
     )
+
+
+def _merge_lifetimes(mine: list[dict], theirs: list[dict]) -> list[dict]:
+    """Union keyed on (game_id, opened): the same opening seen by both runs is one."""
+    merged: dict[tuple, dict] = {}
+    for entry in [*theirs, *mine]:
+        merged[(entry.get("game_id"), entry.get("opened"))] = entry
+    return sorted(merged.values(), key=lambda entry: str(entry.get("gone_by", "")))
 
 
 def _merge_day(mine: DayState, theirs: DayState) -> DayState:
@@ -169,6 +295,17 @@ def _merge_day(mine: DayState, theirs: DayState) -> DayState:
         started=mine.started or theirs.started,
         ended=mine.ended or theirs.ended,
     )
+
+
+def _earlier(existing: str | None, candidate: str) -> str:
+    if existing is None:
+        return candidate
+    a, b = _parse_ts(existing), _parse_ts(candidate)
+    if a is None:
+        return candidate
+    if b is None:
+        return existing
+    return existing if a <= b else candidate
 
 
 def _later(existing: str | None, candidate: str) -> str:
@@ -208,6 +345,15 @@ def load(path: str | Path) -> State:
         notified=dict(raw.get("notified") or {}),
         failure_streak=int(raw.get("failure_streak", 0)),
         day=_day(raw.get("day")),
+        # Absent from every state file written before 2026-12; empty is the truth for
+        # those - nothing was being tracked.
+        listed=dict(raw.get("listed") or {}),
+        openings={
+            str(key): dict(value)
+            for key, value in (raw.get("openings") or {}).items()
+            if isinstance(value, dict)
+        },
+        lifetimes=[entry for entry in (raw.get("lifetimes") or []) if isinstance(entry, dict)],
     )
 
 

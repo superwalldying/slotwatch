@@ -23,57 +23,58 @@ poll:
 
   # Consecutive fetch failures before you're told the scraper may be down.
   failure_threshold: 3
-  # Random 0..N seconds added to each sleep so requests aren't perfectly periodic.
-  # Additive, so it only ever slows the cadence - at the 1-minute Friday interval a
-  # 0-20s spread cost about 12% of the day's polls, and `expected_polls` does not model
-  # it, so the loss showed up as a lower coverage figure in the closing report. Halved
-  # to 10s on 2026-08-26: still aperiodic, ~93% of target rather than ~88%.
-  jitter_seconds: 10
+  # Random spread on each sleep so requests aren't perfectly periodic. Centred on zero
+  # since 2026-12-19 (±N/2), so it no longer slows the average cadence - it used to be
+  # additive, which at short intervals cost a visible share of the day's polls. 6s keeps
+  # a 30-second cadence aperiodic without letting any two polls land closer than ~27s.
+  jitter_seconds: 6
 
-  # Weekdays only. This is a deliberate trade: cancellations must be submitted by 3pm
-  # Friday to earn a refund, so nearly all of them land inside Mon-Fri. A spot freed on
-  # Saturday or Sunday morning will not be noticed until Monday - by which point a
-  # weekend session has already happened. Add `sat`/`sun` days below if you'd rather
-  # catch those too.
+  # Every hour outside the windows below, any day of the week, poll at this slower
+  # cadence. Polls here fire alerts like any other, but are not counted in the daily
+  # coverage report, which still measures the windows alone.
+  #
+  # Why: a batch drop is published whenever the venue gets round to it. The 2026-10-14
+  # Sunday batch was listed overnight; by the first in-window poll at 10:02, all eight
+  # Court 1 4pm dates were already full and six never opened again. No in-window cadence
+  # could have caught that. Five minutes is enough for a drop - published batches have
+  # sold out over tens of minutes, not seconds - and adds ~400-580 requests a day.
+  #
+  # The cost is that one Actions job is now always running (see poll.yml). Remove this
+  # line to return to polling inside the windows only.
+  drop_watch_minutes: 5
+
+  # Every 30 seconds inside the windows (was 3 minutes, with a 1-minute Friday block).
+  # About half of all reopenings on record were caught 11:00-12:00 and 14:30-15:30, and
+  # ten landed at 15:02-15:08 - just past the old Friday block's 15:00 edge, at 3-minute
+  # cadence. 30 seconds everywhere removes that edge and puts the average detection lag
+  # at ~15 seconds. 840 polls on a 7-hour day, two tabs each: ~1,700 requests.
+  #
+  # Weekdays only. Cancellations must be submitted by 3pm Friday to earn a refund, so
+  # nearly all of them land inside Mon-Fri. Weekend cancellations are no longer missed
+  # entirely - the drop watch above sees them, at its slower cadence.
   # Opens at 10:00 rather than 09:00: the first hour bought little, and a narrower window
   # is cheaper to cover completely than a wider one covered half the time.
   #
   # --- TEMPORARY: Mon 2026-12-21 and Tue 2026-12-22 run 08:00-21:00 -----------------
   # A new batch is expected on those two days, and a batch drop is the one event whose
   # timing is not governed by the Friday refund cutoff - it happens whenever the venue
-  # gets round to publishing it. The two drops on record were detected at 13:51 and
-  # 16:23 ET, but that proves nothing: those are the only hours the watcher was awake.
-  # So for two days, buy the hours instead of guessing them.
+  # gets round to publishing it. The drop watch covers every hour at 5 minutes; these two
+  # days buy the full 30-second cadence across the likeliest publishing hours instead.
+  # The 2026-10-13 Beacon batch showed why speed still matters on drop day: listed full
+  # at 15:30, opened ~16:00, and all four Advanced dates were gone by 17:00.
   #
   # Revert to `[mon, tue, wed, thu] 10:00-17:00` once the batch has landed, together
-  # with the DROP WATCH rule below. Cadence stays at 3 minutes: a published batch sits
-  # there for hours, unlike a single cancellation, so there is nothing a 1-minute dense
-  # block would buy here.
-  #
-  # Coverage: a 13-hour window needs three chained jobs where the usual 7-hour one needs
-  # two. The Worker dispatches hourly 11:55-21:55 UTC, so that chain exists - the first
-  # dispatch parks before the 08:00 open and the last still holds 330 minutes of budget
-  # at 16:55 ET. If a day does come in under `coverage_floor_percent` it will say so.
+  # with the DROP WATCH rule below. 13 hours at 30 seconds is 1,560 polls a day.
   windows:
     - days: [mon, tue]
       start: "08:00"
       end: "21:00"
-      interval_minutes: 3
+      interval_seconds: 30
 
-    - days: [wed, thu]
+    - days: [wed, thu, fri]
       start: "10:00"
       end: "17:00"
-      interval_minutes: 3
-
-    - days: [fri]
-      start: "10:00"
-      end: "17:00"
-      interval_minutes: 3
-      # The refund cutoff itself: cancellations cluster right before it.
-      dense:
-        start: "12:00"
-        end: "15:00"
-        interval_minutes: 1
+      interval_seconds: 30
 
 notify:
   # The webhook URL is read from this environment variable, never stored here.
@@ -97,21 +98,41 @@ notify:
   # *does* mention you, because that is a day where silence proves nothing.
   coverage_floor_percent: 75
 
+  # One-tap checkout. Every alert row that is open gets a "⚡ Checkout" link to this
+  # page (docs/go.html, served by GitHub Pages), which posts the site's own booking form
+  # from your browser with the row ticked and your details filled in - straight to the
+  # payment page. Up to 4 rows go in one combined link, the form's own limit.
+  #
+  # Nothing identifying is in the link or this file: the page learns where to post, and
+  # your name and email, from a setup done once in your own browser. The deploy-check
+  # message carries a setup link with the address filled in, and a preview link that
+  # shows the filled form without sending it. Comment out to drop the links.
+  checkout_link_base: "https://superwalldying.github.io/slotwatch/go.html"
+
 # Rules scope by `tab:` rather than by venue name. The venue strings differ in
 # formatting between tabs, so matching them is a silent-failure trap.
+#
+# Triggers:
+#   new_slot -> an unseen row appears already bookable, or a row that was listed full
+#               opens within 48 hours of being listed - the batch being released
+#   reopened -> a known full row becomes bookable: a cancellation freed a spot
+#   listed   -> an unseen row appears already full. Both drops on record were published
+#               this way, full first and opened later, so this is the heads-up that a
+#               release is coming. One batched message per drop.
 rules:
   # Brandeis Sunday, Court 1, the 4pm block - the only Sunday slot of interest.
   #   reopened -> a cancellation frees this exact slot
   #   new_slot -> a new Sunday date has dropped. All levels for a date are released at
   #               once, so this narrow rule still detects the whole drop; no broad
   #               catch-all rule is needed.
+  #   listed   -> new dates published full, not open yet: be ready
   - name: "Sunday Court 1, late block"
     enabled: true
     tab: primary
     level: "Intermediate - Court 1"
     time: "4:00 pm - 7:30 pm"
     date: any
-    triggers: [new_slot, reopened]
+    triggers: [new_slot, reopened, listed]
 
   # Beacon Advanced. `new_slot` was restored on 2026-12-19, which is what the note left
   # here on 2026-08-26 said to do "when that changes": the listing it was waiting out
@@ -130,7 +151,7 @@ rules:
     tab: beacon
     level: "Advanced"
     date: any
-    triggers: [new_slot, reopened]
+    triggers: [new_slot, reopened, listed]
 
   # --- TEMPORARY: the wide net for the 2026-12-21/22 drop ---------------------------
   # Every other rule in this file names a level and most name a time, matched as exact
@@ -141,16 +162,18 @@ rules:
   # nothing and is silently dropped - and silence is indistinguishable from "nothing has
   # dropped yet", which is the failure this rule exists to make impossible.
   #
-  # So: no tab, no level, no time, `new_slot` only. `reopened` is left off deliberately
-  # - that is the one this file is already good at, and including it here would put
-  # every cancellation on every court in the channel.
+  # So: no tab, no level, no time, `new_slot` and `listed`. `reopened` is left off
+  # deliberately - that is the one this file is already good at, and including it here
+  # would put every cancellation on every court in the channel. A batch published full
+  # and opened later still reaches this rule: its opening counts as `new_slot` (a
+  # release), not `reopened`, for 48 hours after it was listed.
   #
   # Delete this rule once the batch has landed and the narrow rules above have been
   # updated to whatever strings the new series actually uses.
   - name: "DROP WATCH: anything new, either tab"
     enabled: true
     date: any
-    triggers: [new_slot]
+    triggers: [new_slot, listed]
 
   # --- Not enabled: wider Sunday coverage -------------------------------------------
   # Court 1 at 4pm is full on every currently listed date, so the rules above may stay

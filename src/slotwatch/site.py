@@ -24,6 +24,10 @@ DEFAULT_SITE_FILE = Path("site.yaml")
 # markup - and the parser cannot work without them, so they carry sane defaults.
 DEFAULT_FIELD_NAME = "f_GameID"
 DEFAULT_EMPTY_MARKER = "no open session"
+# Where the booking page's own form posts (its `<form action>`), relative to base_url.
+# Read from the public page source on 2026-12-19; override with `checkout_path` or
+# `checkout_url` in the profile if it moves.
+DEFAULT_CHECKOUT_PATH = "registration-payment/"
 
 
 class SiteConfigError(RuntimeError):
@@ -53,6 +57,9 @@ class Site:
     user_agent: str = (
         "slotwatch/0.1 (personal booking-slot watcher; low-frequency, 1 request per poll)"
     )
+    # The booking form's action. The bot never posts here; it is handed to the one-tap
+    # checkout page's setup link, so you need not find it yourself.
+    checkout_url: str = ""
 
     def tab_display(self) -> dict[str, tuple[str, str]]:
         """tab key -> (label, booking url), for grouping alerts per venue."""
@@ -78,6 +85,8 @@ def _build(raw: dict) -> Site:
     ajax_path = str(raw.get("ajax_path", "wp-admin/admin-ajax.php")).lstrip("/")
     ajax_url = str(raw.get("ajax_url") or urljoin(base_url, ajax_path))
     book_url = str(raw.get("book_url") or base_url)
+    checkout_path = str(raw.get("checkout_path", DEFAULT_CHECKOUT_PATH)).lstrip("/")
+    checkout_url = str(raw.get("checkout_url") or urljoin(base_url, checkout_path))
 
     tabs: dict[str, Tab] = {}
     for key, entry in (raw.get("tabs") or {}).items():
@@ -100,6 +109,7 @@ def _build(raw: dict) -> Site:
         tabs=tabs,
         field_name=str(raw.get("field_name", DEFAULT_FIELD_NAME)),
         empty_marker=str(raw.get("empty_marker", DEFAULT_EMPTY_MARKER)).casefold(),
+        checkout_url=checkout_url,
     )
     if raw.get("user_agent"):
         site = Site(**{**site.__dict__, "user_agent": str(raw["user_agent"])})

@@ -235,7 +235,8 @@ def parse_table(
 
     for row in rows:
         radio = row.find("input", attrs={"name": field_name})
-        game_id = str(radio.get("value", "")).split("#", 1)[0].strip()
+        form_value = str(radio.get("value", "")).strip()
+        game_id = form_value.split("#", 1)[0].strip()
         if not game_id.isdigit():
             anomalies.append(f"row with unusable radio value {radio.get('value')!r}")
             continue
@@ -301,6 +302,7 @@ def parse_table(
                 tab=tab,
                 start_time=start_time,
                 end_time=end_time,
+                form_value=form_value,
             )
         )
 

@@ -23,8 +23,21 @@ spot**.
 | Trigger | Meaning |
 |---|---|
 | `reopened` | A known slot went from full → available. **The primary signal.** |
-| `new_slot` | An unseen slot appeared already bookable — usually a new date entering the rolling window. |
+| `new_slot` | An unseen slot appeared already bookable — usually a new date entering the rolling window — or a slot that was *listed* full opened within 48 hours: a batch being released. |
+| `listed` | An unseen slot appeared already full. The heads-up that a batch is being published and will open soon. |
 | `health` | The scraper stopped making sense of the page. Exists so silence is never mistaken for "nothing available yet". |
+
+**Batch drops are published full first.** Both on record did it. On 2026-10-13, twelve
+Beacon rows appeared at 15:30 ET, every one marked sold out; at ~16:00 they opened, and all
+four Advanced dates were gone by 17:00. The 2026-10-14 Sunday batch was listed overnight,
+while the watcher was off, and by its first poll at 10:02 every Court 1 4pm date was
+already full. So a listing is worth a ping of its own — `listed`, which mentions you — and
+the opening that follows is announced as `new_slot` rather than `reopened`, so the wide
+drop-watch rule, which listens for `new_slot` alone, hears it even when a new season's
+strings no longer match the narrow rules.
+
+Every alert row that is open carries a **⚡ Checkout** link — see
+[One-tap checkout](#one-tap-checkout).
 
 Separately, a **deploy check** runs on every code or config change and posts a Discord
 summary of what the bot can currently see. Same reasoning as `health`: a broken secret, an
@@ -37,7 +50,8 @@ Read 24 slot(s) from <tab> — 7 bookable, 17 full.
 Matching your rules right now: 1 bookable slot(s).
 Parser anomalies: none.
 Active rules: Court 1, late block · Any Intermediate opening
-Polling: Mon-Thu 10:00-17:00 every 3 min · Fri 10:00-17:00 every 3 min (2 min 12:00-15:00)
+Polling: Mon-Fri 10:00-17:00 every 30s · all other hours every 5 min — America/New_York
+One-tap checkout: set up this browser · preview a filled form (never submits)
 ```
 
 Run it yourself with `--test-ping`. It never reads or writes state, and exits non-zero on
@@ -66,8 +80,8 @@ how the real alert gets missed.
 
 ```
 🟢 Polling opened — Mon 27 Jul
-Watching for the rest of the day — 140 polls scheduled.
-Schedule: Mon-Thu 10:00-17:00 every 3 min · Fri 10:00-17:00 every 3 min (2 min 12:00-15:00)
+Watching for the rest of the day — 840 polls scheduled.
+Schedule: Mon-Fri 10:00-17:00 every 30s · all other hours every 5 min — America/New_York
 ```
 
 The closing one is the one that earns its place. It reports polls **made** against polls
@@ -75,10 +89,16 @@ The closing one is the one that earns its place. It reports polls **made** again
 
 ```
 🌙 Polling closed — Tue 28 Jul
-138 of 140 scheduled polls (99%) — 2 short.
+838 of 840 scheduled polls (100%) — 2 short.
 Fetch failures: 2 of those attempts could not read the page.
 Alerts sent today: 1.
+Openings that filled today: 3 — fastest <1 min, median 12 min.
 ```
+
+That last line is how long each opening on the watched tabs lasted before it was taken,
+measured poll to poll. It is the evidence for what to build next: spots that go in under
+a minute are being taken by something faster than a person, and only automatic booking
+competes with that; spots that last minutes are a race the one-tap link already wins.
 
 Without that ratio, a silent day is ambiguous — "nothing opened up" and "the watcher was
 barely running" look identical, and the second is the failure this whole project is built
@@ -87,7 +107,7 @@ message that *does* mention you:
 
 ```
 ⚠️ Polling closed short — Mon 27 Jul
-48 of 140 scheduled polls (34%) — 92 short.
+288 of 840 scheduled polls (34%) — 552 short.
 ⚠️ Most of the day went unwatched. Scheduled jobs were dropped or started late, so an
 opening could have come and gone unseen. A day this short is not a quiet day.
 ```
@@ -133,12 +153,17 @@ venues in a committed file would defeat the point of keeping the target out of t
    the latency, which on the evidence below is hours rather than minutes.
 4. **Edit [rules.yaml](rules.yaml)** to change what pings you. GitHub's web/mobile editor
    is fine for this.
+5. **One-tap checkout** (optional): Settings → Pages → Deploy from a branch → `main`,
+   folder `/docs`. Then open the deploy check's *set up this browser* link on the phone
+   you book from, enter your name and email, and Save. In Discord, turn off opening links
+   in the in-app browser, so the alert's link lands in the browser you set up. See
+   [One-tap checkout](#one-tap-checkout).
 
 ## Local use
 
 ```bash
 python -m venv .venv && .venv/Scripts/python -m pip install -e ".[dev]"   # Windows
-pytest -q        # 326 tests, fully offline, no site profile needed
+pytest -q        # 398 tests, fully offline, no site profile needed
 pytest -m live   # opt-in canary; hits the real site once, skips without a profile
 ```
 
@@ -168,34 +193,37 @@ Exit codes: `0` success · `2` no webhook configured · `3` no site profile foun
 
 ## Polling schedule
 
-**Weekdays only**, 3-minute cadence inside 10:00–17:00 America/New_York, tightening to
-1 minute on Fridays 12:00–15:00 — the target's refund rules require weekend cancellations
-by mid-afternoon Friday, so freed weekend spots cluster just before that cutoff, which is
-what makes a Mon–Fri schedule defensible.
+**Every 30 seconds, weekdays 10:00–17:00 America/New_York.** The target's refund rules
+require weekend cancellations by mid-afternoon Friday, so freed spots cluster on weekdays,
+which is what makes the window defensible. It was a 3-minute cadence with a 1-minute
+Friday 12:00–15:00 block until 2026-12-19. Across 61 reopenings on record, about half
+were caught 11:00–12:00 or 14:30–15:30, and ten at 15:02–15:08, just past that block's
+edge. A flat 30 seconds removes the edge and puts the average detection lag at about 15
+seconds.
 
-That is 140 polls on a normal weekday and 260 on a Friday. The window opens at 10:00
-rather than 09:00 because the first hour bought little, and a narrower window covered
-completely beats a wider one covered half the time — see below for why that was the
-choice on offer.
+That is 840 polls a day. The window opens at 10:00 rather than 09:00 because the first
+hour bought little, and a narrower window covered completely beats a wider one covered
+half the time — see below for why that was the choice on offer.
 
-**Temporarily wider.** Mon 2026-12-21 and Tue 2026-12-22 run 08:00–21:00 instead, because
-a new batch of dates is expected on those days. Everything above is reasoning about
-*cancellations*, whose timing the Friday cutoff pins down; a batch drop is published
-whenever the venue gets round to it, and the only two on record were detected at 13:51
-and 16:23 ET — which proves nothing, those being the hours the watcher was awake. So for
-two days the hours are bought rather than guessed. `rules.yaml` and
-`tests/test_config.py` both carry the matching revert note.
+**Every 5 minutes at all other hours, any day** — the drop watch (`drop_watch_minutes`).
+A batch drop is published whenever the venue gets round to it, and the 2026-10-14 batch
+was listed and filled overnight, while a window-only watcher was asleep. Drop-watch polls
+alert like any other, and they catch weekend cancellations too, at the slower cadence.
+They are **not** counted in the daily coverage report, which still measures the windows
+alone, so polling outside them cannot hide a shortfall inside them.
 
-The trade it accepts: a spot freed on Saturday or Sunday morning goes unnoticed until
-Monday, by which point a weekend session has already happened. Add `sat`/`sun` to the
-windows in `rules.yaml` if you'd rather cover that — sessions that have already finished
-are suppressed on their own merits, so weekend polling will not start announcing blocks
-that are already over.
+**Temporarily wider.** Mon 2026-12-21 and Tue 2026-12-22 run the 30-second cadence
+08:00–21:00, because a new batch of dates is expected on those days. The drop watch
+already sees every hour at 5 minutes; these two days buy the full cadence across the
+likeliest publishing hours, since the 2026-10-13 batch showed a released date can be gone
+within the hour. `rules.yaml` and `tests/test_config.py` both carry the matching revert
+note.
 
 Each poll fetches every configured tab, so with the two tabs in `rules.yaml` that is
-**280 requests on a normal weekday and 520 on a Friday** — at ~42 KB a response, 12 to
-22 MB. A couple of dozen human page views, since one full page load pulls ~500 KB of
-assets. One request per tab every 3 minutes is slower than a person casually browsing.
+**~1,700 requests in a 7-hour window, plus ~400–580 from the drop watch** — at ~42 KB a
+response, roughly 90 MB a day. That is no longer "slower than a person browsing": it is
+one request per tab every 30 seconds, from an honestly named `User-Agent`, and so easy to
+identify. That was a deliberate trade, made because spots were going to faster bots.
 
 Two scheduling facts worth knowing:
 
@@ -253,7 +281,8 @@ sleep into it. Coverage went 99% → 63% → 49% with nothing in this repo havin
 Spreading the crons cannot fix a dispatcher that emits almost nothing.
 
 So the cadence now comes from outside GitHub: a Cloudflare Worker in [trigger/](trigger/)
-fires `poll.yml` via `workflow_dispatch` hourly on weekdays. A dispatch creates its run in
+fires `poll.yml` via `workflow_dispatch` hourly — around the clock since the drop watch
+(2026-12-19), so that one job is always running. A dispatch creates its run in
 the same second the API call is made. The cron in `poll.yml` stays as a backstop and
 `concurrency: poll` de-duplicates whatever GitHub does deliver, so the Worker is strictly
 additive — it can never leave the bot worse off than the cron alone.
@@ -270,7 +299,7 @@ the design worked. Set a real expiry and put it in a calendar.
 **The Friday that never ran.** The cron said `55 13-21 * * 1-5`, meaning Mon–Fri.
 Cloudflare indexes day-of-week from 1 = Sunday, so it scheduled Sun–Thu. Measured over 400
 dispatches from 2026-09-24 to 2026-11-26: Mon 81, Tue 76, Wed 79, Thu 83, Sun 81, Fri **0**.
-Friday — the refund-cutoff day, the one `rules.yaml` polls at 1-minute cadence — had never
+Friday — the refund-cutoff day, the one `rules.yaml` then polled at 1-minute cadence — had never
 once been dispatched since the Worker was deployed, and three months of Fridays ran on
 GitHub's cron alone at whatever coverage luck supplied (82% on 2026-11-27). Nothing looked
 wrong, because a Friday GitHub happens to cover is indistinguishable from a Friday the
@@ -326,9 +355,59 @@ endpoint lives. It omits the `Allow: /wp-admin/admin-ajax.php` line WordPress co
 emitted since 4.0, and its other rules match a pre-4.0 template — it reads as legacy
 boilerplate rather than a decision about this endpoint, which is designed to be publicly
 callable and is hit by every ordinary visitor. No compliant alternative reaches the
-wanted tab. The bot stays deliberately gentle: one request per poll, an honest
-`User-Agent` (verified served fine — no browser impersonation), jittered intervals, and
-backoff on failure. Judge that trade for yourself before running it.
+wanted tab. The bot is honest rather than gentle: an honest `User-Agent` (verified served
+fine — no browser impersonation), jittered intervals and backoff on failure, but since
+2026-12-19 one request per tab every 30 seconds inside the window and every 5 minutes
+outside it. Judge that trade for yourself before running it.
+
+## One-tap checkout
+
+The booking form is in the public page as plain HTML. It posts to a registration-payment
+page with:
+
+- one `f_GameID` per ticked row, carrying the checkbox's full value (`16194#24#16.0`)
+- `All_GameID`, the same values joined with `|`
+- first name, last name, email, and the email again
+- the waiver checkbox
+
+There is no nonce and no login, and the page's `Validate()` runs only in the browser.
+Read from the page source and its `openplay.js`; nothing was submitted to learn it.
+
+So each alert row that is open carries a link to [docs/go.html](docs/go.html), served by
+GitHub Pages. That page builds the same form and submits it **from your own browser**.
+You land on the site's payment page, in your own session, with the session in the cart.
+That replaces opening the site, clicking the tab, finding the row, ticking it, typing four
+fields and ticking the waiver. Paying is the only step left. When several rows open at
+once, one combined link checks out up to four, the form's own limit.
+
+What keeps it safe to publish:
+
+- **No personal details anywhere shared.** Your name and email are stored only in your
+  browser's `localStorage`, entered once on the page's setup screen. They are not in the
+  repo, the link, the Discord message or any secret, and the bot never sees them.
+- **No target in the repo or the link.** The page learns where to post from that same
+  setup. The deploy check's *set up this browser* link fills the address in, and you
+  still press Save.
+- **Not a relay.** A checkout link carries only row values. It cannot say where to post,
+  and a value that does not look like `digits#digits#number` sends nothing at all.
+- **No Referer.** The page sends no Referer, so the site's logs do not lead back to this
+  repository.
+
+**Testing it while everything is sold out.** A sold-out row's checkbox is disabled on the
+site, but its value is still in the page, so the bot can read it. The deploy check carries
+a *preview a filled form* link for the first watched row, full or not. It shows exactly
+what would be sent, and submits only if you press a separate button. Don't press it for a
+full session: the site may not check availability, and you'd be left with a registration
+that can never be filled.
+
+**Not yet known:**
+
+- **Whether the site accepts a POST arriving from another site.** A Referer or Origin
+  check would reject it. That's unlikely for a form with no token at all, but only the
+  first real use will tell, and the ordinary *Book now* link stays in every alert.
+- **Whether submitting holds the spot before payment.** That matters only for booking
+  automatically from the bot's own session, which has not been built. Note what the
+  payment page says the first time you use the link.
 
 ## Architecture
 
@@ -346,6 +425,7 @@ Pure core, I/O only at the edges.
 | [config.py](src/slotwatch/config.py) | `rules.yaml` + DST-safe window gating. Pure |
 | [state.py](src/slotwatch/state.py) | Durable memory across runs, the daily tally, and the concurrent-write merge |
 | [main.py](src/slotwatch/main.py) | Wiring, CLI, self-pacing loop |
+| [docs/go.html](docs/go.html) | One-tap checkout page (GitHub Pages). Static; names no site; your details stay in your browser |
 
 Rules are *data*, not code, which is what lets a later phase add slash commands (Discord
 HTTP Interactions on a serverless worker, rewriting `rules.yaml` via the GitHub API)
@@ -373,7 +453,7 @@ Behaviours worth knowing are locked in by tests:
 - **A failed Discord post does not advance state**, so the alert is retried instead of
   forgotten.
 - **Batching** — six simultaneous openings are one message, not six buzzes.
-- **Cooldown** — a slot flapping full ↔ open cannot ping every 3 minutes.
+- **Cooldown** — a slot flapping full ↔ open cannot ping on every poll.
 - **A merge never drops a notified-marker**, since a lost marker re-pings a slot you
   were already told about — the property that rules out "just take one side".
 - **Expiry fails open** — no clock, no date or no readable time each still alert. The
@@ -389,7 +469,8 @@ Behaviours worth knowing are locked in by tests:
 - Fixtures freeze the markup as captured; only the `health` trigger and `pytest -m live`
   cover future site changes.
 - Messages cannot deep-link the tab (tab switching is JS-driven), so each alert names the
-  tab to click.
+  tab to click. The ⚡ Checkout link skips the tab entirely, but needs one-time setup per
+  browser, and the first real use is also its first test against the live site.
 - The rolling window means dates silently disappear off the back; expected, never alerted.
 - Obscuring the target reduces casual discoverability — it is not anonymity. Anyone who
   runs the bot, reads the secret, or inspects outbound traffic learns the target.

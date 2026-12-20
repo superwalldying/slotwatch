@@ -42,6 +42,11 @@ class Slot:
     # these; time_raw stays the single source of truth for anything shown to a human.
     start_time: dt.time | None = None
     end_time: dt.time | None = None
+    # The checkbox value exactly as the page carries it ("16194#24#16.0"). game_id is
+    # only its first field; the booking form posts the whole thing, so the one-tap
+    # checkout link needs it verbatim. Present on sold-out rows too - a disabled
+    # checkbox still has its value in the HTML.
+    form_value: str = ""
 
     @property
     def label(self) -> str:
@@ -77,6 +82,10 @@ class ParseResult:
 class EventType(StrEnum):
     NEW_SLOT = "new_slot"
     REOPENED = "reopened"
+    # An unseen row whose first sighting is already full. Both batch drops on record
+    # (2026-10-13 and 10-14) were published this way - every row listed as sold out,
+    # opened later - so this is the heads-up that a release is coming.
+    LISTED = "listed"
     HEALTH = "health"
 
 

@@ -33,6 +33,12 @@ tabs:
     filterid: 34
     # book_url: "https://..."   # optional; overrides the site-wide book_url
 
+# Where the booking page's form posts (its <form action>). Defaults to
+# base_url + "registration-payment/"; set checkout_path or a full checkout_url if the
+# site differs. Only used to build the one-tap checkout setup link - the bot never
+# posts here itself.
+# checkout_path: "registration-payment/"
+
 # Structural, rarely need changing. Defaults suit a standard WordPress booking table.
 # field_name: "f_GameID"
 # empty_marker: "no open session"

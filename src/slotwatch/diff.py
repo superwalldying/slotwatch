@@ -10,7 +10,7 @@ from __future__ import annotations
 import datetime as dt
 
 from .models import Availability, Event, EventType, ParseResult
-from .state import State, _parse_ts
+from .state import State, _parse_ts, is_release
 
 DEFAULT_COOLDOWN = dt.timedelta(hours=6)
 DEFAULT_HEALTH_COOLDOWN = dt.timedelta(hours=12)
@@ -81,22 +81,43 @@ def diff(
         previous = state.slots.get(slot.game_id)
 
         if previous is None:
-            # Unseen and already full is not news - record it, stay quiet.
             if slot.availability.is_bookable:
                 events.append(Event(type=EventType.NEW_SLOT, slot=slot))
+            elif slot.availability is Availability.SOLD_OUT:
+                # Unseen and already full. Once that was "not news"; it is how both
+                # drops on record were published, so it is the warning that a release
+                # is coming. Rules opt in with the `listed` trigger.
+                events.append(Event(type=EventType.LISTED, slot=slot))
             continue
 
-        # The signal you actually want: a cancellation freed a spot.
-        if Availability(previous) is Availability.SOLD_OUT and slot.availability.is_bookable:
-            events.append(
-                Event(
-                    type=EventType.REOPENED,
-                    slot=slot,
-                    previous=Availability.SOLD_OUT,
-                )
-            )
+        if not slot.availability.is_bookable:
+            continue
+        before = _availability(previous)
+        if before is None or before.is_bookable:
+            continue
+
+        if is_release(state, slot.game_id, now=now):
+            # Listed full, now open, inside RELEASE_WINDOW: the batch is being released.
+            # Announced as a new slot, because that is what it is to anyone watching for
+            # a drop - and the wide drop-watch rule listens for `new_slot` alone, so as
+            # `reopened` the release would reach only the narrow rules, whose exact
+            # strings are the thing most likely to have changed across a new season.
+            events.append(Event(type=EventType.NEW_SLOT, slot=slot, previous=before))
+        else:
+            # The signal you actually want: a cancellation freed a spot. Counted from
+            # any unbookable state, not just Sold Out, so a release published under a
+            # string the parser has not met (UNKNOWN, already flagged as an anomaly)
+            # still announces the moment it opens.
+            events.append(Event(type=EventType.REOPENED, slot=slot, previous=before))
 
     return events
+
+
+def _availability(value: str) -> Availability | None:
+    try:
+        return Availability(value)
+    except ValueError:
+        return None
 
 
 def suppress_recent(

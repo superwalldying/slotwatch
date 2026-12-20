@@ -12,6 +12,11 @@ Two modes matter:
 are throttled, drift 5-15 minutes routinely, and get dropped under load. Letting cron
 merely *start* a job that then paces itself converts unreliable scheduling into a
 reliable cadence.
+
+Outside the configured windows, a loop with `drop_watch_minutes` set keeps polling at
+that slower cadence instead of sleeping until the next window: batch drops are published
+at whatever hour the venue chooses. Those polls are not counted against the day's
+schedule, so the daily coverage figure still measures the windows alone.
 """
 
 from __future__ import annotations
@@ -26,6 +31,7 @@ import time
 from pathlib import Path
 
 from .config import (
+    DEFAULT_INTERVAL,
     Config,
     day_is_over,
     describe_schedule,
@@ -42,7 +48,10 @@ from .format import (
     build_day_start,
     build_payload,
     build_test_ping,
+    checkout_link,
+    checkout_setup_link,
     classify_mention,
+    describe_duration,
 )
 from .models import Event, EventType, ParseResult
 from .notify import NotifyError, send
@@ -51,6 +60,7 @@ from .rules import filter_events
 from .site import Site, SiteConfigError, load_site
 from .state import (
     State,
+    _parse_ts,
     clear_day,
     close_day,
     count_poll,
@@ -67,6 +77,16 @@ log = logging.getLogger("slotwatch")
 
 DEFAULT_CONFIG = Path("rules.yaml")
 DEFAULT_STATE = Path("state/seen.json")
+
+# No sleep between polls is ever shorter than this, whatever the config says. A zero or
+# negative interval loads without error (a typo must not stop the poller), so this is
+# what keeps one from becoming a request storm against the site.
+MIN_SLEEP = 5.0
+
+
+def _utcnow() -> dt.datetime:
+    """The loop's clock. A function rather than inline calls so tests can drive it."""
+    return dt.datetime.now(dt.UTC)
 
 
 def collect(
@@ -173,7 +193,23 @@ def poll_once(
         return state, sent
 
     # Record last, so the diff above compared against the previous world.
-    return record(state, result, now=now), sent
+    recorded = record(state, result, now=now)
+    _log_filled(state, recorded)
+    return recorded, sent
+
+
+def _log_filled(before: State, after: State) -> None:
+    """One log line per opening that has just filled: the raw material for deciding
+    whether faster polling or automatic booking is worth anything."""
+    seen = {(e.get("game_id"), e.get("opened")) for e in before.lifetimes}
+    for entry in after.lifetimes:
+        if (entry.get("game_id"), entry.get("opened")) in seen:
+            continue
+        opened, gone = _parse_ts(str(entry.get("opened"))), _parse_ts(str(entry.get("gone_by")))
+        span = describe_duration(gone - opened) if opened and gone else "?"
+        kind = "release" if entry.get("listed") else "opening"
+        log.info("FILLED %s %s [%s] - gone within %s", kind, entry.get("game_id"),
+                 entry.get("tab") or "?", span)
 
 
 def _deliver(
@@ -207,6 +243,8 @@ def _deliver(
         to_send, mention=mention, tab_label=label, book_url=site.book_url,
         tab_display=site.tab_display(),
         username=config.notify.username, avatar_url=config.notify.avatar_url,
+        checkout_base=config.notify.checkout_link_base,
+        game_types={key: tab.gametypeid for key, tab in site.tabs.items()},
     )
 
     for event in to_send:
@@ -243,7 +281,7 @@ def run_test_ping(
     markup surfaces immediately - rather than as weeks of silence that looks exactly
     like "nothing has opened up".
     """
-    now = dt.datetime.now(dt.UTC)
+    now = _utcnow()
     local = local_now(config, now)
     today = local.date()
     label = (
@@ -276,6 +314,31 @@ def run_test_ping(
         config.rules,
     )
 
+    # A review-mode checkout link for the first row your rules watch, full or not. A
+    # sold-out row's checkbox is disabled on the site but its value is still in the
+    # page, and go.html builds its own form - so the whole one-tap path can be checked
+    # while everything is sold out, without ticking anything or submitting anything.
+    preview_slot = next(
+        (
+            e.slot
+            for e in filter_events(
+                [Event(type=EventType.NEW_SLOT, slot=s) for s in result.slots],
+                config.rules,
+            )
+        ),
+        None,
+    )
+    base = config.notify.checkout_link_base
+    preview = (
+        checkout_link(
+            base, [preview_slot], review=True,
+            game_type=site.tabs[preview_slot.tab].gametypeid
+            if preview_slot.tab in site.tabs else 1,
+        )
+        if preview_slot
+        else None
+    )
+
     payload = build_test_ping(
         tab_label=label,
         slots=len(result.slots),
@@ -289,6 +352,8 @@ def run_test_ping(
         mention=mention,
         username=config.notify.username,
         avatar_url=config.notify.avatar_url,
+        checkout_setup=checkout_setup_link(base, site.checkout_url),
+        checkout_preview=preview,
     )
 
     log.info("mention form: %s", classify_mention(mention))
@@ -311,8 +376,22 @@ def run_test_ping(
     return 0 if error is None and not result.anomalies else 1
 
 
-def _sleep_for(config: Config, interval: dt.timedelta) -> float:
-    return interval.total_seconds() + random.uniform(0, config.poll.jitter_seconds)
+def _sleep_for(config: Config, interval: dt.timedelta, *, elapsed: float = 0.0) -> float:
+    """Seconds to sleep so the next poll starts one interval after this one started.
+
+    Two corrections, both of which mattered once the cadence went to 30 seconds:
+
+    * Measured from the poll's *start*. Sleeping a full interval after the poll has
+      finished stretches every period by the poll's own duration - two tab fetches,
+      a couple of seconds, which is several percent of a 30-second cadence.
+    * Jitter is symmetric. It used to be additive (0..N seconds on top), which kept
+      requests aperiodic but also slowed the average period by N/2; `expected_polls`
+      does not model that, so the shortfall showed up as missing coverage. Centred on
+      zero, it keeps the aperiodicity and leaves the average at the interval.
+    """
+    jitter = max(config.poll.jitter_seconds, 0)
+    offset = random.uniform(-jitter / 2, jitter / 2) if jitter else 0.0
+    return max(interval.total_seconds() - elapsed + offset, MIN_SLEEP)
 
 
 def _post(payload: dict, *, dry_run: bool, webhook_url: str | None, what: str) -> bool:
@@ -417,6 +496,7 @@ def _close(
     # count without a target rather than crashing the run that was about to poll.
     parsed = _parse_day(day.date or "")
     expected = expected_polls(config, parsed) if parsed else 0
+    filled, releases = _filled_on(config, state, parsed)
     payload = build_day_end(
         date_label=_day_label(day.date),
         polls=day.polls,
@@ -427,6 +507,8 @@ def _close(
         mention=mention,
         username=config.notify.username,
         avatar_url=config.notify.avatar_url,
+        filled=filled,
+        releases=releases,
     )
     log.info(
         "polling day %s closed: %d/%d polls, %d fetch failure(s), %d alert(s)",
@@ -435,6 +517,25 @@ def _close(
     if not _post(payload, dry_run=dry_run, webhook_url=webhook_url, what="day-end"):
         return state
     return clear_day(state) if clear else close_day(state)
+
+
+def _filled_on(
+    config: Config, state: State, day: dt.date | None
+) -> tuple[list[dt.timedelta], int]:
+    """How long each opening that filled on `day` (local date) stayed open, and how
+    many of those were releases rather than cancellations."""
+    if day is None:
+        return [], 0
+    spans: list[dt.timedelta] = []
+    releases = 0
+    for entry in state.lifetimes:
+        opened = _parse_ts(str(entry.get("opened", "")))
+        gone = _parse_ts(str(entry.get("gone_by", "")))
+        if opened is None or gone is None or local_now(config, gone).date() != day:
+            continue
+        spans.append(gone - opened)
+        releases += int(bool(entry.get("listed")))
+    return spans, releases
 
 
 def run_merge_state(state_path: Path, other: Path) -> int:
@@ -493,13 +594,14 @@ def run(args: argparse.Namespace) -> int:
         log.info("cold start: this poll seeds state and will not notify")
 
     session = None if fixture else build_session(site)
-    deadline = dt.datetime.now(dt.UTC) + dt.timedelta(minutes=args.max_runtime)
+    deadline = _utcnow() + dt.timedelta(minutes=args.max_runtime)
     total = 0
 
     try:
         while True:
-            now = dt.datetime.now(dt.UTC)
-            interval = interval_at(config, now)
+            now = _utcnow()
+            in_window = interval_at(config, now)
+            interval = in_window
 
             # Before the window check, so the closing report still goes out on the
             # iteration that discovers the day has ended - including the one that then
@@ -512,7 +614,11 @@ def run(args: argparse.Namespace) -> int:
             if state is not before:
                 save(args.state, state)
 
-            if interval is None and not args.ignore_window:
+            if interval is None and not args.ignore_window and config.poll.drop_watch:
+                # Outside every window, but watching for a batch drop: poll anyway, at
+                # the slower drop-watch cadence.
+                interval = config.poll.drop_watch
+            elif interval is None and not args.ignore_window:
                 if args.once:
                     log.info("outside the polling window; nothing to do")
                     return 0
@@ -538,23 +644,32 @@ def run(args: argparse.Namespace) -> int:
                 dry_run=args.dry_run, webhook_url=webhook_url, mention=mention,
             )
             total += len(sent)
-            # Attempted, not succeeded: a poll that could not reach the site still used
-            # up one of the day's slots, and the report should say so.
-            state = count_poll(
-                state,
-                failed=state.failure_streak > streak_before,
-                alerts=len(sent),
-            )
+            if in_window is not None or args.ignore_window:
+                # Attempted, not succeeded: a poll that could not reach the site still
+                # used up one of the day's slots, and the report should say so.
+                # Drop-watch polls are not counted: they are not part of the schedule
+                # `expected_polls` describes, and counting them would let polling
+                # outside the window hide a shortfall inside it.
+                state = count_poll(
+                    state,
+                    failed=state.failure_streak > streak_before,
+                    alerts=len(sent),
+                )
             save(args.state, state)
 
             if args.once:
                 return 0
 
-            now = dt.datetime.now(dt.UTC)
-            if now >= deadline:
+            finished = _utcnow()
+            if finished >= deadline:
                 break
-            nap = min(_sleep_for(config, interval or dt.timedelta(minutes=10)),
-                      (deadline - now).total_seconds())
+            nap = min(
+                _sleep_for(
+                    config, interval or DEFAULT_INTERVAL,
+                    elapsed=(finished - now).total_seconds(),
+                ),
+                (deadline - finished).total_seconds(),
+            )
             time.sleep(max(nap, 0))
     except KeyboardInterrupt:
         log.info("interrupted")

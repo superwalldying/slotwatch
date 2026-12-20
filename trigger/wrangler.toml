@@ -13,29 +13,24 @@ workers_dev = false
 # CLOUDFLARE_ACCOUNT_ID, or let `wrangler deploy` prompt on first run.
 
 [triggers]
-# Hourly at :55 past, 11:55-21:55 UTC, every day. Cloudflare cron is UTC-only, so this
-# band is chosen to bracket BOTH DST states rather than to name a local hour:
+# Hourly at :55 past, around the clock, every day. Since 2026-12-19 rules.yaml sets
+# `drop_watch_minutes`, so the poller has work at every hour - a slow watch for batch
+# drops outside the windows, the fast cadence inside them - and needs a job running at
+# every hour too. With 330-minute jobs and `concurrency: poll` keeping one queued, an
+# hourly dispatch means the handover always has a run pending to take over.
 #
-#   EDT (UTC-4): 07:55-17:55 ET
-#   EST (UTC-5): 06:55-16:55 ET
+# This also retires the question the band used to answer. It was 13:55-21:55 UTC, then
+# 11:55-21:55 to cover an 08:00 window - each widening a redeploy of a Worker nobody
+# looks at for months, and each a chance to get the hours wrong in UTC. Around the clock
+# there are no hours to get wrong: the only authority on when to poll, and how fast, is
+# config.interval_at plus the drop watch, in Python, with real zoneinfo rules.
 #
-# In both, the first dispatch lands before any window rules.yaml can reasonably open -
-# main.run's sleep-until-next_open path holds it there - and dispatches keep arriving
-# through the day so the concurrency handover always has a run pending to take over.
-#
-# The band starts two hours before it needs to for the standard 10:00 window. That is
-# deliberate, and it is the lesson of the Friday below in its cheaper form: widening
-# rules.yaml is a config edit anyone can make from a phone, while widening this band is
-# a redeploy of a Worker nobody looks at for months. So the band is sized for the widest
-# window the config might plausibly ask for (08:00 local), not the one it asks for today.
-# Verified 2026-12-19 against an 08:00-21:00 Mon/Tue window: the 11:55 dispatch parks
-# before the open, and the 21:55 one still has 330 minutes of budget at 16:55 ET, which
-# carries past a 21:00 close.
-#
-# Over-firing is free: a dispatch with no window left in its budget logs "no polling
-# window opens before this job ends" and exits. Measured at 19 seconds, run 33278912176.
-# That is why this is a dumb hourly band rather than two precisely-placed dispatches -
-# there is nothing to gain from precision and a missed dispatch self-heals an hour later.
+# Over-firing is free: `concurrency: poll` keeps one run going and one pending, and each
+# newer dispatch simply replaces the pending one. (With `drop_watch_minutes` removed, a
+# dispatch with no window left in its budget logs "no polling window opens before this
+# job ends" and exits - measured at 19 seconds, run 33278912176.) That is why this is a
+# dumb hourly schedule rather than precisely-placed dispatches - there is nothing to gain
+# from precision, and a missed dispatch self-heals an hour later.
 #
 # Day-of-week is deliberately `*`, and that is the second time this file has learned the
 # same lesson. It used to say `1-5`, meaning Mon-Fri. Cloudflare reads day-of-week with
@@ -43,15 +38,15 @@ workers_dev = false
 # from 2026-09-24 to 2026-11-26: Mon 81, Tue 76, Wed 79, Thu 83, Sun 81, and **Fri 0**.
 #
 # Friday is the single most important day here - the refund cutoff is 3pm Friday, which
-# is why rules.yaml polls it at 1-minute cadence from 12:00 - and it had never once been
+# is why rules.yaml then polled it at 1-minute cadence from 12:00 - and it had never once been
 # dispatched since this Worker was deployed on 2026-08-29. Three months of Fridays ran on
 # GitHub's cron alone. Nothing looked wrong, because a Friday that GitHub happens to cover
 # is indistinguishable from a Friday the Worker covered.
 #
-# `*` is not laziness, it is the same principle as the hourly band above and as
-# "the window is enforced in Python, not cron": the only authority on when to poll is
-# config.interval_at, which uses real zoneinfo rules. A weekend dispatch costs ~20
-# seconds to no-op, and buying that for 18 runs a weekend is a bargain for deleting an
-# entire class of off-by-one bug that hides in the one direction nobody checks - a day
-# that silently never fires.
-crons = ["55 11-21 * * *"]
+# `*` is not laziness, it is the same principle as "the window is enforced in Python,
+# not cron": the only authority on when to poll is config.interval_at, which uses real
+# zoneinfo rules. It was cheap insurance when a weekend dispatch merely no-op'd in ~20
+# seconds; with the drop watch polling every day it is simply required. Either way it
+# deletes an entire class of off-by-one bug that hides in the one direction nobody
+# checks - a day that silently never fires.
+crons = ["55 * * * *"]

@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- The booking site is never told this page exists: no Referer is sent with the
+     checkout POST, so its logs cannot lead anyone back to this repository. -->
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<title>slotwatch · one-tap checkout</title>
+<style>
+  :root { color-scheme: light dark; --fg: #1d1d1f; --muted: #6e6e73; --bg: #fff;
+          --card: #f5f5f7; --accent: #1a7f37; --warn: #9a6700; --line: #d2d2d7; }
+  @media (prefers-color-scheme: dark) {
+    :root { --fg: #f5f5f7; --muted: #a1a1a6; --bg: #111; --card: #1c1c1e;
+            --accent: #3fb950; --warn: #d29922; --line: #3a3a3c; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px/1.45 system-ui, -apple-system, Segoe UI, sans-serif;
+         color: var(--fg); background: var(--bg); }
+  main { max-width: 30rem; margin: 0 auto; padding: 1.25rem 1rem 3rem; }
+  h1 { font-size: 1.25rem; margin: 0 0 .75rem; }
+  p { margin: .5rem 0; }
+  .muted { color: var(--muted); font-size: .9rem; }
+  .card { background: var(--card); border-radius: 12px; padding: 1rem; margin: 1rem 0; }
+  label { display: block; font-size: .85rem; color: var(--muted); margin: .75rem 0 .25rem; }
+  input[type=text], input[type=email], input[type=url] {
+    width: 100%; padding: .7rem .75rem; font: inherit; color: inherit;
+    background: var(--bg); border: 1px solid var(--line); border-radius: 8px; }
+  button { font: inherit; font-weight: 600; padding: .8rem 1rem; border-radius: 10px;
+           border: 0; cursor: pointer; width: 100%; margin-top: 1rem; }
+  .primary { background: var(--accent); color: #fff; }
+  .secondary { background: transparent; color: var(--fg); border: 1px solid var(--line); }
+  .warn { color: var(--warn); }
+  table { width: 100%; border-collapse: collapse; font-size: .9rem; }
+  td { padding: .35rem 0; border-bottom: 1px solid var(--line); vertical-align: top;
+       word-break: break-all; }
+  td:first-child { color: var(--muted); width: 38%; padding-right: .5rem; word-break: normal; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <noscript><p class="warn">This page needs JavaScript to build the checkout form.</p></noscript>
+
+  <!-- Shown while auto-submitting. -->
+  <section id="going" hidden>
+    <h1>Checking out…</h1>
+    <p id="going-what" class="muted"></p>
+    <p class="muted">If nothing happens in a few seconds, tap the button.</p>
+    <button class="primary" id="going-button" type="button">Continue to checkout</button>
+  </section>
+
+  <!-- Review mode: shows exactly what would be sent, submits only on request. -->
+  <section id="review" hidden>
+    <h1>Preview — nothing has been sent</h1>
+    <p class="muted">This is the form the one-tap link would submit for you.</p>
+    <div class="card"><table id="review-table"></table></div>
+    <p class="warn">Don't submit this for a session that is sold out: the site may not
+      check, and you'd be left with a registration that can never be filled.</p>
+    <button class="secondary" id="review-submit" type="button">Submit for real</button>
+    <button class="secondary" id="review-edit" type="button">Edit my details</button>
+  </section>
+
+  <!-- Setup: the only place the checkout address is ever set. -->
+  <section id="setup" hidden>
+    <h1>One-tap checkout setup</h1>
+    <p class="muted">Done once per browser. Use the browser you book from, and set Discord
+      to open links there — this page remembers you only in the browser you set it up
+      in.</p>
+    <p class="muted">Your details are saved only in this browser. They are not in the
+      link, not on any server, and the watcher never sees them.</p>
+    <form id="setup-form" class="card" autocomplete="on">
+      <label for="first">First name</label>
+      <input id="first" name="given-name" type="text" autocomplete="given-name" required>
+      <label for="last">Last name</label>
+      <input id="last" name="family-name" type="text" autocomplete="family-name" required>
+      <label for="email">Email address</label>
+      <input id="email" name="email" type="email" autocomplete="email" required>
+      <label for="target">Checkout address (the booking form's address)</label>
+      <input id="target" name="target" type="url" required placeholder="https://…">
+      <p id="target-note" class="muted" hidden></p>
+      <p class="muted">By saving, you agree that each checkout made from this page ticks the
+        site's waiver box for you — the same box you'd tick by hand. Read the waiver on the
+        site first.</p>
+      <button class="primary" type="submit">Save</button>
+    </form>
+    <button class="secondary" id="forget" type="button" hidden>Forget me on this browser</button>
+    <p id="setup-status" class="muted"></p>
+  </section>
+
+  <!-- Nothing to do. -->
+  <section id="idle" hidden>
+    <h1>One-tap checkout</h1>
+    <p id="idle-message" class="muted">Ready. Open a ⚡ Checkout link from an alert.</p>
+    <button class="secondary" id="idle-edit" type="button">Edit my details</button>
+  </section>
+</main>
+
+<script>
+"use strict";
+// The booking form's field names, read from the site's public page and its openplay.js.
+// No site is named anywhere in this file: where the form goes comes only from setup.
+const KEY = "slotwatch.checkout.v1";
+const VALUE_RE = /^\d+#\d+#\d+(\.\d+)?$/;
+const MAX_ROWS = 4;  // the site's own "You may select up to 4 dates"
+
+const $ = (id) => document.getElementById(id);
+const show = (id) => {
+  for (const s of ["going", "review", "setup", "idle"]) $(s).hidden = s !== id;
+};
+
+function loadSetup() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(KEY) || "null");
+    if (raw && raw.first && raw.last && raw.email && validTarget(raw.target)) return raw;
+  } catch (_) {}
+  return null;
+}
+
+function validTarget(value) {
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:";
+  } catch (_) {
+    return false;
+  }
+}
+
+function parseLink() {
+  const params = new URLSearchParams(location.hash.slice(1));
+  const values = (params.get("g") || "").split(",").map((v) => v.trim()).filter(Boolean);
+  const gameType = params.get("t") || "1";
+  return {
+    values,
+    // Malformed input does nothing at all, rather than something half-right.
+    valid: values.length > 0 && values.length <= MAX_ROWS
+      && values.every((v) => VALUE_RE.test(v)) && /^\d+$/.test(gameType),
+    gameType,
+    review: params.get("review") === "1",
+    setupTarget: params.get("setup"),
+  };
+}
+
+function fields(setup, link) {
+  // Exactly what the site's own form posts: one f_GameID per ticked row, All_GameID as
+  // those values joined with "|" (openplay.js update_game_ids), the contact block with
+  // the email confirmed, and the waiver checkbox's default value.
+  const out = [["f_GameTypeID", link.gameType], ["All_GameID", link.values.join("|")]];
+  for (const v of link.values) out.push(["f_GameID", v]);
+  out.push(["f_first_name", setup.first], ["f_last_name", setup.last],
+           ["f_email", setup.email], ["f_cemail", setup.email], ["I_agree", "on"]);
+  return out;
+}
+
+function submit(setup, link) {
+  const form = document.createElement("form");
+  form.method = "post";
+  form.action = setup.target;
+  for (const [name, value] of fields(setup, link)) {
+    const input = document.createElement("input");
+    input.type = "hidden";
+    input.name = name;
+    input.value = value;
+    form.appendChild(input);
+  }
+  document.body.appendChild(form);
+  form.submit();
+}
+
+function sessionsText(link) {
+  const ids = link.values.map((v) => v.split("#")[0]);
+  return `${ids.length} session${ids.length === 1 ? "" : "s"}: ${ids.join(", ")}`;
+}
+
+function openSetup(message) {
+  const setup = loadSetup();
+  const link = parseLink();
+  if (setup) {
+    $("first").value = setup.first;
+    $("last").value = setup.last;
+    $("email").value = setup.email;
+    $("target").value = setup.target;
+  }
+  const offered = link.setupTarget && validTarget(link.setupTarget) ? link.setupTarget : null;
+  if (offered) {
+    $("target").value = offered;
+    const note = $("target-note");
+    note.hidden = false;
+    note.textContent = setup && setup.target !== offered
+      ? `Filled in from your link. Currently saved: ${setup.target}`
+      : "Filled in from your link.";
+  }
+  $("forget").hidden = !setup;
+  $("setup-status").textContent = message || "";
+  show("setup");
+}
+
+function route() {
+  const link = parseLink();
+  const setup = loadSetup();
+
+  if (link.setupTarget !== null) return openSetup();
+  if (!link.values.length) {
+    if (!setup) return openSetup();
+    $("idle-message").textContent = "Ready. Open a ⚡ Checkout link from an alert.";
+    return show("idle");
+  }
+  if (!link.valid) {
+    $("idle-message").textContent = "That link doesn't look like a checkout link, so nothing was sent.";
+    return show("idle");
+  }
+  if (!setup) {
+    return openSetup("Set up once, then this checkout continues automatically.");
+  }
+  if (link.review) {
+    const table = $("review-table");
+    table.textContent = "";
+    for (const [name, value] of [["(posts to)", setup.target], ...fields(setup, link)]) {
+      const row = table.insertRow();
+      row.insertCell().textContent = name;
+      row.insertCell().textContent = value;
+    }
+    return show("review");
+  }
+  $("going-what").textContent = sessionsText(link);
+  show("going");
+  submit(setup, link);
+}
+
+$("setup-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const target = $("target").value.trim();
+  if (!validTarget(target)) {
+    $("setup-status").textContent = "The checkout address must start with https://";
+    return;
+  }
+  localStorage.setItem(KEY, JSON.stringify({
+    first: $("first").value.trim(),
+    last: $("last").value.trim(),
+    email: $("email").value.trim(),
+    target,
+  }));
+  const link = parseLink();
+  if (link.setupTarget !== null) {
+    // Drop the setup fragment so a reload cannot re-offer it.
+    history.replaceState(null, "", location.pathname);
+  }
+  route();
+  if (!link.values.length) $("idle-message").textContent = "Saved. Checkout links from alerts will now work in this browser.";
+});
+
+$("forget").addEventListener("click", () => {
+  localStorage.removeItem(KEY);
+  for (const id of ["first", "last", "email", "target"]) $(id).value = "";
+  $("forget").hidden = true;
+  $("setup-status").textContent = "Forgotten. Nothing is stored in this browser now.";
+});
+
+$("going-button").addEventListener("click", () => {
+  const setup = loadSetup();
+  const link = parseLink();
+  if (setup && link.valid) submit(setup, link);
+});
+$("review-submit").addEventListener("click", () => {
+  const setup = loadSetup();
+  const link = parseLink();
+  if (setup && link.valid) submit(setup, link);
+});
+$("review-edit").addEventListener("click", () => openSetup());
+$("idle-edit").addEventListener("click", () => openSetup());
+window.addEventListener("hashchange", route);
+
+route();
+</script>
+</body>
+</html>

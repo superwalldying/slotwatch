@@ -26,8 +26,8 @@ name: Trigger watchdog
 
 on:
   schedule:
-    # 23:07 UTC daily. The Worker's own band is 11:55-21:55 UTC, so by this hour a healthy
-    # day's dispatches have all happened and the newest is ~1 hour old.
+    # 23:07 UTC daily. The Worker dispatches hourly around the clock (since 2026-12-19,
+    # for the drop watch), so at any hour a healthy newest dispatch is under ~1 hour old.
     #
     # Day-of-week is `*` here too, and not only for symmetry with trigger/wrangler.toml.
     # A watchdog is the last thing that should carry an off-by-one in the dimension nobody

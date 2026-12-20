@@ -23,23 +23,24 @@ name: Poll booking slots
 # moved coverage 44% -> 49%: spreading the crons is the part that matters, and the longer
 # budget only closes the worst case.
 #
-# Wall clock is ~7-11h/day, free only because Actions minutes are unlimited on public
-# repositories. On a private repo, drop --loop for a short "*/5" cron (~960 min/month)
-# and accept the latency.
+# Wall clock is ~24h/day since the drop watch (2026-12-19): one job is always running.
+# That is free only because Actions minutes are unlimited on public repositories, and it
+# is a more conspicuous use of them than the ~7-11h/day it replaced - GitHub's terms ask
+# that Actions be used for work related to the repository's software. To pull back, drop
+# `drop_watch_minutes` from rules.yaml; the jobs then exit outside the windows again. On a
+# private repo, drop --loop for a short "*/5" cron (~960 min/month) and accept the latency.
 
 on:
   schedule:
-    # Hourly 05:07-19:07 UTC, weekdays only (1-5 = Mon-Fri). The band covers the
-    # 10:00-17:00 Eastern window in BOTH DST states (14:00-21:00 UTC under EDT,
-    # 15:00-22:00 under EST); the real boundary is enforced in Python via zoneinfo, so
-    # nothing silently shifts in November - see config.interval_at.
+    # Hourly, around the clock, every day - a backstop only. The real cadence comes from
+    # the Cloudflare Worker in trigger/, which dispatches on the same hourly pattern.
+    # Around the clock because rules.yaml's `drop_watch_minutes` gives the poller work at
+    # every hour since 2026-12-19: a slow watch for batch drops outside the windows. When
+    # to poll, and how fast, is enforced in Python via zoneinfo - see config.interval_at.
     #
     # Minute :07 rather than :00 or :55 because GitHub's own guidance is that the
     # scheduling queue is deepest at round times.
-    #
-    # Note cron's day-of-week is evaluated in UTC, so a job offered late Friday UTC is
-    # still Friday in Eastern time.
-    - cron: "7 5-19 * * 1-5"
+    - cron: "7 * * * *"
   workflow_dispatch:
     inputs:
       dry_run:
