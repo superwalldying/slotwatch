@@ -375,10 +375,20 @@ Read from the page source and its `openplay.js`; nothing was submitted to learn 
 
 So each alert row that is open carries a link to [docs/go.html](docs/go.html), served by
 GitHub Pages. That page builds the same form and submits it **from your own browser**.
-You land on the site's payment page, in your own session, with the session in the cart.
-That replaces opening the site, clicking the tab, finding the row, ticking it, typing four
-fields and ticking the waiver. Paying is the only step left. When several rows open at
-once, one combined link checks out up to four, the form's own limit.
+You land on the card payment page with a fresh order number, just as if you had pressed
+Checkout yourself. That replaces opening the site, clicking the tab, finding the row,
+ticking it, typing four fields and ticking the waiver. Paying is the only step left, and
+it is also where the race is decided (see below), so have card autofill set up in the
+browser you book from. When several rows open at once, one combined link checks out up to
+four, the form's own limit.
+
+**Submitting does not hold the spot, as far as can be told.** A manual checkout on
+2026-11-29 landed on a hosted card-payment gateway: reached by POST, nothing in the
+address bar, and an order number made at submit time. In that kind of flow the site
+records the registration only once payment completes, so whoever *pays* first wins. This
+was inferred from the page; nobody watched the listing while a payment was pending. It is
+also why the bot stops at the payment page: going further would mean it holding a card
+number and CVV, which it never should.
 
 What keeps it safe to publish:
 
@@ -400,14 +410,9 @@ what would be sent, and submits only if you press a separate button. Don't press
 full session: the site may not check availability, and you'd be left with a registration
 that can never be filled.
 
-**Not yet known:**
-
-- **Whether the site accepts a POST arriving from another site.** A Referer or Origin
-  check would reject it. That's unlikely for a form with no token at all, but only the
-  first real use will tell, and the ordinary *Book now* link stays in every alert.
-- **Whether submitting holds the spot before payment.** That matters only for booking
-  automatically from the bot's own session, which has not been built. Note what the
-  payment page says the first time you use the link.
+**Not yet known: whether the site accepts a POST arriving from another site.** A Referer
+or Origin check would reject it. That's unlikely for a form with no token at all, but only
+the first real use will tell, and the ordinary *Book now* link stays in every alert.
 
 ## Architecture
 
