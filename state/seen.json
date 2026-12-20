@@ -8,6 +8,8 @@
     "started": true
   },
   "failure_streak": 0,
+  "lifetimes": [],
+  "listed": {},
   "notified": {
     "16700:reopened": "2026-12-04T18:23:27.561309+00:00",
     "16704:reopened": "2026-12-18T16:49:58.312183+00:00",
@@ -18,13 +20,12 @@
     "16821:reopened": "2026-12-11T16:47:14.242347+00:00",
     "health": "2026-12-15T21:07:23.152113+00:00"
   },
+  "openings": {},
   "seeded": true,
   "slots": {
-    "16704": "limited",
-    "16705": "sold_out",
     "16818": "sold_out",
     "16819": "sold_out",
-    "16820": "limited",
+    "16820": "sold_out",
     "16821": "sold_out",
     "16822": "sold_out",
     "16833": "sold_out"
