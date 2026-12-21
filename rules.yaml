@@ -63,8 +63,8 @@ poll:
   # The 2026-10-13 Beacon batch showed why speed still matters on drop day: listed full
   # at 15:30, opened ~16:00, and all four Advanced dates were gone by 17:00.
   #
-  # Revert to `[mon, tue, wed, thu] 10:00-17:00` once the batch has landed, together
-  # with the DROP WATCH rule below. 13 hours at 30 seconds is 1,560 polls a day.
+  # Revert to `[mon, tue, wed, thu] 10:00-17:00` once the Sunday batch has landed (the
+  # Beacon one landed 2026-12-21). 13 hours at 30 seconds is 1,560 polls a day.
   windows:
     - days: [mon, tue]
       start: "08:00"
@@ -101,7 +101,8 @@ notify:
   # One-tap checkout. Every alert row that is open gets a "⚡ Checkout" link to this
   # page (docs/go.html, served by GitHub Pages), which posts the site's own booking form
   # from your browser with the row ticked and your details filled in - straight to the
-  # payment page. Up to 4 rows go in one combined link, the form's own limit.
+  # payment page. When several rows open at once, they also get combined links of up to
+  # 4 rows each, the form's own limit - one tap and one payment per link.
   #
   # Nothing identifying is in the link or this file: the page learns where to post, and
   # your name and email, from a setup done once in your own browser. The deploy-check
@@ -120,17 +121,24 @@ notify:
 #               this way, full first and opened later, so this is the heads-up that a
 #               release is coming. One batched message per drop.
 rules:
-  # Brandeis Sunday, Court 1, the 4pm block - the only Sunday slot of interest.
+  # Brandeis Sunday, Court 1, the 4pm block - the only Sunday slot of interest, and since
+  # 2026-12-21 the only thing watched on the Sunday tab at all. Rows you would not buy
+  # make an alert's combined checkout link useless, so nothing else goes in.
   #   reopened -> a cancellation frees this exact slot
-  #   new_slot -> a new Sunday date has dropped. All levels for a date are released at
-  #               once, so this narrow rule still detects the whole drop; no broad
-  #               catch-all rule is needed.
+  #   new_slot -> a new Sunday date has dropped
   #   listed   -> new dates published full, not open yet: be ready
+  #
+  # Regex, anchored at both ends of the level and at the start of the time, so it still
+  # means exactly Court 1 at 4pm but no longer cares when the block ends: a new series
+  # running 4:00-7:00 is still the 4pm block. A renamed level or a moved start time is
+  # NOT caught, and nothing else on this tab is watched any more, so look at the strings
+  # by eye when the Sunday batch lands.
   - name: "Sunday Court 1, late block"
     enabled: true
     tab: primary
-    level: "Intermediate - Court 1"
-    time: "4:00 pm - 7:30 pm"
+    level: '^Intermediate - Court 1$'
+    time: '^4:00\s*pm'
+    match: regex
     date: any
     triggers: [new_slot, reopened, listed]
 
@@ -153,34 +161,12 @@ rules:
     date: any
     triggers: [new_slot, reopened, listed]
 
-  # --- TEMPORARY: the wide net for the 2026-12-21/22 drop ---------------------------
-  # Every other rule in this file names a level and most name a time, matched as exact
-  # full strings (see rules.py - `match: regex` is opt-in). That is right for watching a
-  # known series: it is precise, and the strings were verified against the live page.
-  # It is wrong across a season boundary, which is exactly when those strings change. A
-  # batch at 4:30 instead of 4:00, or on Court 2 only, or under a renamed level, matches
-  # nothing and is silently dropped - and silence is indistinguishable from "nothing has
-  # dropped yet", which is the failure this rule exists to make impossible.
-  #
-  # So: no level, no time, `new_slot` and `listed`. `reopened` is left off
-  # deliberately - that is the one this file is already good at, and including it here
-  # would put every cancellation on every court in the channel. A batch published full
-  # and opened later still reaches this rule: its opening counts as `new_slot` (a
-  # release), not `reopened`, for 48 hours after it was listed.
-  #
-  # Sunday tab only since 2026-12-21. The Beacon batch landed that day - Fridays
-  # 2027-01-08 to 01-29, one "Advanced" and one "Advanced Intermediate" row each - and
-  # its level string is still exactly "Advanced", so the Beacon rule above claims it
-  # without help. Advanced Intermediate is not wanted, and this rule was the only thing
-  # alerting on it. The Sunday batch has not landed yet, so the net stays there.
-  #
-  # Delete this rule once the Sunday batch has landed and the Sunday rule above has been
-  # updated to whatever strings the new series actually uses.
-  - name: "DROP WATCH: anything new on the Sunday tab"
-    enabled: true
-    tab: primary
-    date: any
-    triggers: [new_slot, listed]
+  # There was a TEMPORARY catch-all here for the 2026-12 batch: any new row, either tab,
+  # whatever its level or time. It was removed on 2026-12-21 at the user's request. The
+  # Beacon batch had landed as "Advanced" and "Advanced Intermediate" rows, and the
+  # catch-all put the unwanted level into the alert and into its combined checkout link.
+  # The trade is deliberate: precise alerts, in exchange for silence if the Sunday
+  # series renames its level or moves its start time.
 
   # --- Not enabled: wider Sunday coverage -------------------------------------------
   # Court 1 at 4pm is full on every currently listed date, so the rules above may stay

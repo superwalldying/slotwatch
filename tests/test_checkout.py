@@ -21,6 +21,7 @@ from slotwatch.format import (
     CHECKOUT_MAX_ROWS,
     build_day_end,
     build_payload,
+    checkout_groups,
     checkout_link,
     checkout_setup_link,
     describe_duration,
@@ -157,7 +158,7 @@ def test_several_openings_get_one_combined_link(reopened):
 
     description = build_payload(events, checkout_base=BASE)["embeds"][0]["description"]
 
-    assert "Check out the first 3 in one tap" in description
+    assert "Check out all 3 in one tap" in description
 
 
 def test_a_listing_alert_says_not_open_yet_and_offers_no_checkout(live):
@@ -376,4 +377,94 @@ def test_a_drop_on_two_tabs_at_once_stays_inside_discords_total_limit(load):
     for embed in payload["embeds"]:
         assert "more_" in embed["description"]
         assert "Book now" in embed["description"]
-    assert "Check out the first 4 in one tap" in payload["embeds"][1]["description"]
+    beacon = payload["embeds"][1]["description"]
+    assert "Check out all 50 in 13 taps" in beacon
+    assert "more past these" in beacon
+
+
+# --------------------------------------------------------------------------
+# More than one checkout's worth
+# --------------------------------------------------------------------------
+
+
+@pytest.fixture
+def many(load):
+    """110 real rows with real values, opened, to stand in for a big drop."""
+    rows = parse_table(load("archived_110_rows.html"), today=CAPTURE_DAY, tab="primary").slots
+    return [dataclasses.replace(s, availability=Availability.OPEN) for s in rows]
+
+
+def links_in(description: str) -> list[str]:
+    return re.findall(r"\]\((https://example\.github\.io/[^)]+)\)", description)
+
+
+def test_rows_split_into_groups_of_four_in_order(many):
+    groups = checkout_groups(BASE, many[:9])
+
+    assert [len(rows) for rows, _ in groups] == [4, 4, 1]
+    assert [v for _, link in groups for v in values_in(link)] == [
+        s.form_value for s in many[:9]
+    ]
+
+
+def test_a_malformed_row_is_dropped_before_grouping(many):
+    """Otherwise it would hold a place in a group and push a good row into a fifth."""
+    rows = [dataclasses.replace(many[0], form_value="16193")] + many[1:5]
+
+    groups = checkout_groups(BASE, rows)
+
+    assert [len(r) for r, _ in groups] == [4]
+    assert values_in(groups[0][1]) == [s.form_value for s in many[1:5]]
+
+
+def test_no_base_no_groups(many):
+    assert checkout_groups(None, many[:5]) == []
+
+
+def test_an_eight_row_drop_gets_two_links_covering_every_row(many):
+    events = [Event(type=EventType.NEW_SLOT, slot=s) for s in many[:8]]
+
+    description = build_payload(events, checkout_base=BASE)["embeds"][0]["description"]
+
+    assert "Check out all 8 in 2 taps" in description
+    assert "each tap is its own payment" in description
+    group_links = [link for link in links_in(description) if len(values_in(link)) > 1]
+    assert [values_in(link) for link in group_links] == [
+        [s.form_value for s in many[0:4]],
+        [s.form_value for s in many[4:8]],
+    ]
+    first, last = many[0].date_raw, many[3].date_raw
+    span = first if first == last else f"{first} – {last}"
+    assert f"⚡ [{span} · 4 rows](" in description
+
+
+def test_a_lone_row_left_over_says_so(many):
+    events = [Event(type=EventType.NEW_SLOT, slot=s) for s in many[:5]]
+
+    description = build_payload(events, checkout_base=BASE)["embeds"][0]["description"]
+
+    assert "Check out all 5 in 2 taps" in description
+    assert "· 1 row]" in description
+
+
+def test_up_to_four_rows_keep_a_single_link(many):
+    events = [Event(type=EventType.NEW_SLOT, slot=s) for s in many[:4]]
+
+    description = build_payload(events, checkout_base=BASE)["embeds"][0]["description"]
+
+    assert "Check out all 4 in one tap" in description
+    assert "taps" not in description
+
+
+def test_the_group_links_survive_when_the_row_list_is_cut(many):
+    """The list of rows is trimmed to fit Discord; the links are what still cover the
+    rows that were trimmed, so they are charged first and always shown."""
+    events = [Event(type=EventType.NEW_SLOT, slot=s) for s in many[:20]]
+
+    description = build_payload(events, checkout_base=BASE)["embeds"][0]["description"]
+
+    assert "more_" in description  # the row list really was cut
+    assert "Check out all 20 in 5 taps" in description
+    covered = [v for link in links_in(description) if len(values_in(link)) > 1
+               for v in values_in(link)]
+    assert covered == [s.form_value for s in many[:20]]

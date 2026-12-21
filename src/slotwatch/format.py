@@ -84,6 +84,34 @@ def checkout_link(
     return f"{base.split('#', 1)[0]}#{fragment}"
 
 
+# A drop can open more rows than one checkout takes. Past CHECKOUT_MAX_ROWS the rows go
+# into groups of that many, each with its own link, so every one is still a tap away -
+# though each tap is its own checkout and its own payment. Bounded so a freak batch
+# cannot crowd the rows themselves out of the message.
+_MAX_CHECKOUT_GROUPS = 6
+
+
+def checkout_groups(
+    base: str | None, slots, *, game_type: int = 1
+) -> list[tuple[list, str]]:
+    """Split rows, in order, into checkout-sized groups, each with its own link.
+
+    Malformed rows are dropped *before* grouping, so one bad row cannot push a good one
+    out into a group of its own.
+    """
+    if not base:
+        return []
+    usable = [
+        slot for slot in slots
+        if _FORM_VALUE_RE.fullmatch(getattr(slot, "form_value", "") or "")
+    ]
+    groups = []
+    for start in range(0, len(usable), CHECKOUT_MAX_ROWS):
+        rows = usable[start:start + CHECKOUT_MAX_ROWS]
+        groups.append((rows, checkout_link(base, rows, game_type=game_type)))
+    return groups
+
+
 def checkout_setup_link(base: str | None, checkout_url: str | None) -> str | None:
     """Link that opens go.html's setup screen with the form's address filled in.
 
@@ -218,6 +246,39 @@ def _join_within_budget(lines: list[str], budget: int = _DESCRIPTION_BUDGET) -> 
     return "\n\n".join(kept)
 
 
+def _span(rows) -> str:
+    """What a group covers, in the rows' own date text: "Sun 01/03 – Sun 01/24"."""
+    first, last = rows[0].date_raw, rows[-1].date_raw
+    if not first or not last:
+        return "these rows"
+    return first if first == last else f"{first} – {last}"
+
+
+def _checkout_block(opening: list[Event], base: str | None, game_type: int) -> str:
+    """The combined checkout link(s) for a message with several open rows, or ""."""
+    if len(opening) < 2:
+        return ""
+    groups = checkout_groups(base, [e.slot for e in opening], game_type=game_type)
+    if not groups:
+        return ""
+    covered = sum(len(rows) for rows, _ in groups)
+    what = f"all {covered}" if covered == len(opening) else f"{covered} of {len(opening)}"
+    if len(groups) == 1:
+        return f"**[⚡ Check out {what} in one tap]({groups[0][1]})**"
+
+    lines = [
+        f"**⚡ Check out {what} in {len(groups)} taps** — the site takes "
+        f"{CHECKOUT_MAX_ROWS} per checkout, so each tap is its own payment:"
+    ]
+    for rows, link in groups[:_MAX_CHECKOUT_GROUPS]:
+        count = f"{len(rows)} row" if len(rows) == 1 else f"{len(rows)} rows"
+        lines.append(f"⚡ [{_span(rows)} · {count}]({link})")
+    hidden = sum(len(rows) for rows, _ in groups[_MAX_CHECKOUT_GROUPS:])
+    if hidden:
+        lines.append(f"_…and {hidden} more past these: open the site for those_")
+    return "\n".join(lines)
+
+
 def _slot_embed(
     events: list[Event],
     tab_label: str = TAB_LABEL,
@@ -244,15 +305,13 @@ def _slot_embed(
         )
         for e in events
     ]
-    description = _join_within_budget(lines, budget)
-
-    combined = checkout_link(
-        checkout_base, [e.slot for e in opening], game_type=game_type
-    ) if len(opening) > 1 else None
-    if combined:
-        count = min(len(opening), CHECKOUT_MAX_ROWS)
-        extra = " (the site's limit)" if len(opening) > CHECKOUT_MAX_ROWS else ""
-        description += f"\n\n**[⚡ Check out the first {count} in one tap]({combined})**{extra}"
+    # The combined links cover every open row, including any the budget leaves out of the
+    # list below, so they are charged first and the rows get what is left.
+    block = _checkout_block(opening, checkout_base, game_type)
+    rows_budget = budget - (len(block) + 2 if block else 0)
+    description = _join_within_budget(lines, max(rows_budget, 0))
+    if block:
+        description += "\n\n" + block
 
     if not opening:
         description += (

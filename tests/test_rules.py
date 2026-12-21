@@ -269,73 +269,53 @@ def test_rules_from_config_reads_the_tab_key():
 
 
 # --------------------------------------------------------------------------
-# The shipped rules, against a batch drop
+# The shipped rules: exactly what is watched, and nothing else
 # --------------------------------------------------------------------------
 #
-# TEMPORARY, paired with the DROP WATCH rule in rules.yaml - delete both together once
-# the 2026-12 batch has landed and the narrow rules name the new series' real strings.
-#
-# Every other rule in that file matches `level` and `time` as exact full strings, which
-# is right for a known series and wrong across a season boundary: a batch at a new time,
-# on a different court, or under a renamed level matches nothing and is dropped before
-# the notifier sees it. A quiet channel then means "nothing dropped" and "the strings
-# moved" at once. These pin the guarantee that it cannot.
+# Since 2026-12-21 rules.yaml watches two things only: Sunday Court 1 at 4pm, and Beacon
+# Advanced. A row anyone would not buy is not just noise, it also lands in the alert's
+# combined checkout link, which is then no use to tap. These pin both halves: the wanted
+# rows are claimed on every trigger, and their near neighbours are claimed on none.
 
 
 def shipped_rules():
     return load_config(Path(__file__).resolve().parents[1] / "rules.yaml").rules
 
 
+ALL_TRIGGERS = [EventType.NEW_SLOT, EventType.REOPENED, EventType.LISTED]
+BEACON = {"tab": "beacon", "gym": "Beacon HS", "time_raw": "6:30 pm - 9:00 pm"}
+
+
+def claimed(event_type, **changes) -> bool:
+    return bool(filter_events([Event(type=event_type, slot=slot(**changes))], shipped_rules()))
+
+
+@pytest.mark.parametrize("event_type", ALL_TRIGGERS)
 @pytest.mark.parametrize(
     "description, changes",
     [
-        ("today's series, unchanged", {}),
-        ("the block moved half an hour", {"time_raw": "4:30 pm - 8:00 pm"}),
-        ("court 2 only", {"level": "Intermediate - Court 2"}),
-        ("the level was renamed", {"level": "Intermediate/Advanced - Court 1"}),
-        ("a new Beacon date", {"tab": "beacon", "level": "Advanced", "gym": "Beacon HS"}),
+        ("Sunday Court 1 at 4pm, as listed today", {}),
+        ("the same block ending half an hour earlier", {"time_raw": "4:00 pm - 7:00 pm"}),
+        ("no space before pm", {"time_raw": "4:00pm - 7:30pm"}),
+        ("a Beacon Advanced date", {**BEACON, "level": "Advanced"}),
     ],
 )
-def test_shipped_rules_claim_any_new_slot_during_the_drop_window(description, changes):
-    events = filter_events(
-        [Event(type=EventType.NEW_SLOT, slot=slot(**changes))], shipped_rules()
-    )
-
-    assert len(events) == 1, description
+def test_the_wanted_rows_are_claimed_on_every_trigger(event_type, description, changes):
+    assert claimed(event_type, **changes), description
 
 
+@pytest.mark.parametrize("event_type", ALL_TRIGGERS)
 @pytest.mark.parametrize(
-    "event_type", [EventType.NEW_SLOT, EventType.LISTED, EventType.REOPENED]
+    "description, changes",
+    [
+        ("Court 2 at 4pm", {"level": "Intermediate - Court 2"}),
+        ("Court 1, the midday block", {"time_raw": "12:00 pm - 3:30 pm"}),
+        ("Court 1, a 4:30 start", {"time_raw": "4:30 pm - 8:00 pm"}),
+        ("another level on Court 1", {"level": "Beginner - Court 1"}),
+        ("a level that merely contains the wanted one",
+         {"level": "Advanced Intermediate - Court 1"}),
+        ("Beacon Advanced Intermediate", {**BEACON, "level": "Advanced Intermediate"}),
+    ],
 )
-def test_beacon_advanced_intermediate_is_not_watched(event_type):
-    """The Beacon batch of 2026-12-21 landed as "Advanced" and "Advanced Intermediate"
-    rows. Only Advanced is wanted, and the catch-all was the only rule claiming the
-    other, so it is scoped to the Sunday tab, whose batch is still to come."""
-    events = filter_events(
-        [
-            Event(
-                type=event_type,
-                slot=slot(tab="beacon", level="Advanced Intermediate", gym="Beacon HS"),
-            )
-        ],
-        shipped_rules(),
-    )
-
-    assert events == []
-
-
-def test_the_drop_watch_rule_does_not_also_claim_every_cancellation():
-    """`reopened` is left off it deliberately. The narrow rules already cover the
-    cancellations worth hearing about, and a catch-all on `reopened` would put every
-    court in the channel - which is how a channel gets muted."""
-    events = filter_events(
-        [
-            Event(
-                type=EventType.REOPENED,
-                slot=slot(level="Intermediate - Court 2", tab="primary"),
-            )
-        ],
-        shipped_rules(),
-    )
-
-    assert events == []
+def test_nothing_else_is_claimed(event_type, description, changes):
+    assert not claimed(event_type, **changes), description

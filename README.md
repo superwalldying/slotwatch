@@ -163,7 +163,7 @@ venues in a committed file would defeat the point of keeping the target out of t
 
 ```bash
 python -m venv .venv && .venv/Scripts/python -m pip install -e ".[dev]"   # Windows
-pytest -q        # 400 tests, fully offline, no site profile needed
+pytest -q        # 428 tests, fully offline, no site profile needed
 pytest -m live   # opt-in canary; hits the real site once, skips without a profile
 ```
 
@@ -379,8 +379,12 @@ You land on the card payment page with a fresh order number, just as if you had 
 Checkout yourself. That replaces opening the site, clicking the tab, finding the row,
 ticking it, typing four fields and ticking the waiver. Paying is the only step left, and
 it is also where the race is decided (see below), so have card autofill set up in the
-browser you book from. When several rows open at once, one combined link checks out up to
-four, the form's own limit.
+browser you book from.
+
+When several rows open at once, the alert also carries combined links. The form takes at
+most four rows, so a drop of eight gets two links of four, each labelled with the dates it
+covers. Each link is its own checkout and its own payment, so tap the one with the dates
+you want most first.
 
 **Submitting does not hold the spot, as far as can be told.** A manual checkout on
 2026-11-29 landed on a hosted card-payment gateway: reached by POST, nothing in the
