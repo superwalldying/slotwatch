@@ -294,10 +294,6 @@ def shipped_rules():
         ("court 2 only", {"level": "Intermediate - Court 2"}),
         ("the level was renamed", {"level": "Intermediate/Advanced - Court 1"}),
         ("a new Beacon date", {"tab": "beacon", "level": "Advanced", "gym": "Beacon HS"}),
-        (
-            "a Beacon level nobody has seen before",
-            {"tab": "beacon", "level": "Open Play", "gym": "Beacon HS"},
-        ),
     ],
 )
 def test_shipped_rules_claim_any_new_slot_during_the_drop_window(description, changes):
@@ -306,6 +302,26 @@ def test_shipped_rules_claim_any_new_slot_during_the_drop_window(description, ch
     )
 
     assert len(events) == 1, description
+
+
+@pytest.mark.parametrize(
+    "event_type", [EventType.NEW_SLOT, EventType.LISTED, EventType.REOPENED]
+)
+def test_beacon_advanced_intermediate_is_not_watched(event_type):
+    """The Beacon batch of 2026-12-21 landed as "Advanced" and "Advanced Intermediate"
+    rows. Only Advanced is wanted, and the catch-all was the only rule claiming the
+    other, so it is scoped to the Sunday tab, whose batch is still to come."""
+    events = filter_events(
+        [
+            Event(
+                type=event_type,
+                slot=slot(tab="beacon", level="Advanced Intermediate", gym="Beacon HS"),
+            )
+        ],
+        shipped_rules(),
+    )
+
+    assert events == []
 
 
 def test_the_drop_watch_rule_does_not_also_claim_every_cancellation():

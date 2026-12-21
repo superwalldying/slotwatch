@@ -162,16 +162,23 @@ rules:
   # nothing and is silently dropped - and silence is indistinguishable from "nothing has
   # dropped yet", which is the failure this rule exists to make impossible.
   #
-  # So: no tab, no level, no time, `new_slot` and `listed`. `reopened` is left off
+  # So: no level, no time, `new_slot` and `listed`. `reopened` is left off
   # deliberately - that is the one this file is already good at, and including it here
   # would put every cancellation on every court in the channel. A batch published full
   # and opened later still reaches this rule: its opening counts as `new_slot` (a
   # release), not `reopened`, for 48 hours after it was listed.
   #
-  # Delete this rule once the batch has landed and the narrow rules above have been
+  # Sunday tab only since 2026-12-21. The Beacon batch landed that day - Fridays
+  # 2027-01-08 to 01-29, one "Advanced" and one "Advanced Intermediate" row each - and
+  # its level string is still exactly "Advanced", so the Beacon rule above claims it
+  # without help. Advanced Intermediate is not wanted, and this rule was the only thing
+  # alerting on it. The Sunday batch has not landed yet, so the net stays there.
+  #
+  # Delete this rule once the Sunday batch has landed and the Sunday rule above has been
   # updated to whatever strings the new series actually uses.
-  - name: "DROP WATCH: anything new, either tab"
+  - name: "DROP WATCH: anything new on the Sunday tab"
     enabled: true
+    tab: primary
     date: any
     triggers: [new_slot, listed]
 

@@ -163,7 +163,7 @@ venues in a committed file would defeat the point of keeping the target out of t
 
 ```bash
 python -m venv .venv && .venv/Scripts/python -m pip install -e ".[dev]"   # Windows
-pytest -q        # 398 tests, fully offline, no site profile needed
+pytest -q        # 400 tests, fully offline, no site profile needed
 pytest -m live   # opt-in canary; hits the real site once, skips without a profile
 ```
 
