@@ -1,10 +1,10 @@
 {
   "day": {
-    "alerts": 1,
-    "date": "2026-12-18",
-    "ended": true,
+    "alerts": 0,
+    "date": "2026-12-21",
+    "ended": false,
     "failures": 0,
-    "polls": 241,
+    "polls": 112,
     "started": true
   },
   "failure_streak": 0,
