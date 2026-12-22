@@ -3,11 +3,11 @@
     "alerts": 0,
     "date": "2026-12-22",
     "ended": false,
-    "failures": 200,
-    "polls": 300,
+    "failures": 859,
+    "polls": 959,
     "started": true
   },
-  "failure_streak": 200,
+  "failure_streak": 859,
   "lifetimes": [
     {
       "game_id": "16856",
