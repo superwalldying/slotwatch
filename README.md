@@ -193,6 +193,10 @@ Exit codes: `0` success · `2` no webhook configured · `3` no site profile foun
 
 ## Polling schedule
 
+**Temporarily hourly, since 2026-12-23.** The site is offline while it moves to a new
+system, so `rules.yaml` polls once an hour at all times. The cadences described below are
+the normal ones, to be restored once the site is back and the bot can read it.
+
 **Every 30 seconds, weekdays 10:00–17:00 America/New_York.** The target's refund rules
 require weekend cancellations by mid-afternoon Friday, so freed spots cluster on weekdays,
 which is what makes the window defensible. It was a 3-minute cadence with a 1-minute

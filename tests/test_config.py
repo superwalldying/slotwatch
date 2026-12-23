@@ -320,24 +320,28 @@ def test_shipped_rules_yaml_has_no_window_at_the_weekend():
 
     assert interval_at(shipped, utc(2026, 8, 1, 16)) is None  # Sat 12:00 EDT
     assert interval_at(shipped, utc(2026, 8, 2, 16)) is None  # Sun 12:00 EDT
-    assert interval_at(shipped, utc(2026, 7, 31, 17)) == dt.timedelta(seconds=30)  # Fri 13:00
+    assert interval_at(shipped, utc(2026, 7, 31, 17)) is not None  # Fri 13:00
 
 
-def test_shipped_rules_yaml_polls_every_thirty_seconds_with_no_friday_cliff():
-    """30 seconds across every window. The old Friday block ran 1 minute until 15:00 and
-    3 minutes after; ten reopenings on record landed 15:02-15:08, just past that edge."""
+def test_shipped_rules_yaml_polls_at_one_cadence_with_no_friday_cliff():
+    """One cadence across every window. The old Friday block ran 1 minute until 15:00 and
+    3 minutes after; ten reopenings on record landed 15:02-15:08, just past that edge.
+
+    TEMPORARY: hourly while the site is down for its migration (see rules.yaml).
+    Normally 30 seconds."""
     shipped = load_config(Path(__file__).resolve().parents[1] / "rules.yaml")
 
-    assert {w.interval for w in shipped.poll.windows} == {dt.timedelta(seconds=30)}
+    assert {w.interval for w in shipped.poll.windows} == {dt.timedelta(hours=1)}
     assert all(w.dense_interval is None for w in shipped.poll.windows)
-    assert interval_at(shipped, utc(2026, 7, 31, 19, 5)) == dt.timedelta(seconds=30)  # Fri 15:05
+    assert interval_at(shipped, utc(2026, 7, 31, 19, 5)) == dt.timedelta(hours=1)  # Fri 15:05
 
 
 def test_shipped_rules_yaml_watches_for_drops_around_the_clock():
+    """TEMPORARY: hourly during the site's migration, normally 5 minutes."""
     shipped = load_config(Path(__file__).resolve().parents[1] / "rules.yaml")
 
-    assert shipped.poll.drop_watch == dt.timedelta(minutes=5)
-    assert "all other hours every 5 min" in describe_schedule(shipped)
+    assert shipped.poll.drop_watch == dt.timedelta(hours=1)
+    assert "all other hours every 60 min" in describe_schedule(shipped)
 
 
 # --------------------------------------------------------------------------
@@ -472,9 +476,12 @@ def test_shipped_monday_is_temporarily_widened_for_the_drop():
 
 
 def test_shipped_daily_poll_targets():
-    """The denominator in every end-of-day report: 7h at 30 seconds. Friday is no longer
-    special - its old dense block is below the cadence every window now runs at."""
-    assert expected_polls(shipped(), dt.date(2026, 7, 29)) == 840  # Wed
-    assert expected_polls(shipped(), dt.date(2026, 7, 31)) == 840  # Fri
-    # TEMPORARY: 13h at 30 seconds, the Mon-Tue drop window.
-    assert expected_polls(shipped(), dt.date(2026, 7, 27)) == 1560  # Mon
+    """The denominator in every end-of-day report. Friday is no longer special - its old
+    dense block is below the cadence every window normally runs at.
+
+    TEMPORARY: hourly during the site's migration, so 7h is 7 polls. At the normal 30
+    seconds these are 840, 840 and 1560."""
+    assert expected_polls(shipped(), dt.date(2026, 7, 29)) == 7  # Wed
+    assert expected_polls(shipped(), dt.date(2026, 7, 31)) == 7  # Fri
+    # TEMPORARY: 13h, the Mon-Tue drop window.
+    assert expected_polls(shipped(), dt.date(2026, 7, 27)) == 13  # Mon

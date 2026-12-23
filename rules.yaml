@@ -16,6 +16,15 @@ poll:
   # All window times below are in this zone, evaluated with real DST rules.
   timezone: America/New_York
 
+  # --- TEMPORARY since 2026-12-23: hourly everywhere, while the site is down -----------
+  # The site went offline on 2026-12-22 to move to a new system, and answers every URL
+  # with a 503 "we're upgrading our website" page. Nothing can open up until it returns,
+  # and the endpoint and parser here will probably need updating before the bot can read
+  # it again. Hourly is enough to notice it coming back.
+  #
+  # Once the bot can read the new site, restore `drop_watch_minutes: 5`, and
+  # `interval_seconds: 30` on both windows. The comments beside each explain those values.
+
   # Don't re-announce the same slot inside this window if it flaps full <-> open.
   cooldown_hours: 6
   # Scraper-health warnings are rate-limited harder so a persistent break can't spam.
@@ -41,7 +50,7 @@ poll:
   #
   # The cost is that one Actions job is now always running (see poll.yml). Remove this
   # line to return to polling inside the windows only.
-  drop_watch_minutes: 5
+  drop_watch_minutes: 60 # TEMPORARY, normally 5 - see the top of this section
 
   # Every 30 seconds inside the windows (was 3 minutes, with a 1-minute Friday block).
   # About half of all reopenings on record were caught 11:00-12:00 and 14:30-15:30, and
@@ -69,12 +78,12 @@ poll:
     - days: [mon, tue]
       start: "08:00"
       end: "21:00"
-      interval_seconds: 30
+      interval_minutes: 60 # TEMPORARY, normally interval_seconds: 30
 
     - days: [wed, thu, fri]
       start: "10:00"
       end: "17:00"
-      interval_seconds: 30
+      interval_minutes: 60 # TEMPORARY, normally interval_seconds: 30
 
 notify:
   # The webhook URL is read from this environment variable, never stored here.
