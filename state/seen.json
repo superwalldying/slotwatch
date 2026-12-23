@@ -1,13 +1,13 @@
 {
   "day": {
-    "alerts": 0,
+    "alerts": 1,
     "date": "2026-12-22",
-    "ended": false,
-    "failures": 859,
-    "polls": 959,
+    "ended": true,
+    "failures": 1218,
+    "polls": 1318,
     "started": true
   },
-  "failure_streak": 859,
+  "failure_streak": 1250,
   "lifetimes": [
     {
       "game_id": "16856",
@@ -76,7 +76,7 @@
     "16859:new_slot": "2026-12-21T18:53:50.811611+00:00",
     "16860:new_slot": "2026-12-21T18:53:50.811611+00:00",
     "16861:new_slot": "2026-12-21T18:53:50.811611+00:00",
-    "health": "2026-12-22T11:38:51.707475+00:00"
+    "health": "2026-12-22T23:39:19.386304+00:00"
   },
   "openings": {
     "16855": {
