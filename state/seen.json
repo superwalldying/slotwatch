@@ -1,13 +1,13 @@
 {
   "day": {
     "alerts": 0,
-    "date": "2026-12-24",
-    "ended": true,
-    "failures": 10,
-    "polls": 10,
+    "date": "2026-12-25",
+    "ended": false,
+    "failures": 6,
+    "polls": 6,
     "started": true
   },
-  "failure_streak": 1790,
+  "failure_streak": 1797,
   "lifetimes": [
     {
       "game_id": "16856",
