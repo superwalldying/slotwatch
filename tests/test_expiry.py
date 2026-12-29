@@ -19,10 +19,10 @@ import pytest
 
 from slotwatch.diff import diff, has_ended
 from slotwatch.models import Availability, ParseResult
-from slotwatch.parse import parse_table, parse_time_range
+from slotwatch.parse import parse_time_range
 from slotwatch.state import State, record
 
-from .conftest import CAPTURE_DAY
+from .conftest import CAPTURE_DAY, parse
 
 NOW = dt.datetime(2026, 7, 26, 13, 0, tzinfo=dt.UTC)
 
@@ -32,7 +32,7 @@ SAME_DAY_MORNING = "9:00 am - 12:00 pm"
 
 @pytest.fixture
 def live(load):
-    return parse_table(load("primary_live.html"), today=CAPTURE_DAY)
+    return parse(load("primary_live.json"))
 
 
 @pytest.fixture
@@ -53,7 +53,7 @@ def freed(live, target) -> ParseResult:
     """The page with `target` reopened, exactly as a cancellation would leave it."""
     return ParseResult(slots=tuple(
         dataclasses.replace(
-            s, availability=Availability.OPEN, spaces_left=None, radio_disabled=False
+            s, availability=Availability.OPEN, spaces_left=None
         )
         if s.game_id == target.game_id else s
         for s in live.slots
@@ -104,9 +104,7 @@ def test_every_row_in_the_live_capture_has_a_readable_time(live):
 
 
 def test_an_unreadable_time_is_flagged_like_an_unreadable_date(load):
-    html = load("primary_live.html").replace("9:00 am - 12:00 pm", "whenever")
-
-    result = parse_table(html, today=CAPTURE_DAY)
+    result = parse(load("primary_live.json").replace("9:00 am - 12:00 pm", "whenever"))
 
     assert any("unparseable time" in a for a in result.anomalies)
 
@@ -198,8 +196,7 @@ def test_without_a_local_clock_nothing_is_suppressed(warm, live, victim):
 @pytest.mark.parametrize("field", ["date", "end_time"])
 def test_an_unreadable_slot_still_alerts_long_after_it_would_have_ended(victim, field):
     blind = dataclasses.replace(
-        victim, availability=Availability.OPEN, spaces_left=None,
-        radio_disabled=False, **{field: None},
+        victim, availability=Availability.OPEN, spaces_left=None, **{field: None},
     )
 
     assert has_ended(blind, local(23, 59)) is False

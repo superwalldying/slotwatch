@@ -25,12 +25,10 @@ WEBHOOK = "https://discord.com/api/webhooks/x/y"
 
 SITE_YAML = """
 base_url: "https://booking.invalid/"
-action: "test_tab_content_action"
 tabs:
   primary:
     label: "Sunday sessions"
-    buttonid: 5
-    filterid: 18
+    day: sunday
 """
 
 
@@ -123,6 +121,12 @@ def test_drop_watch_is_read_in_minutes(tmp_path):
     assert "all other hours every 5 min" in describe_schedule(config)
 
 
+def test_drop_watch_is_read_in_seconds(tmp_path):
+    config = load_config(config_file(tmp_path, "  drop_watch_seconds: 10\n"))
+
+    assert config.poll.drop_watch == dt.timedelta(seconds=10)
+
+
 def test_a_nonsense_drop_watch_switches_it_off_rather_than_failing(tmp_path):
     """A typo must not stop the in-window polling too."""
     config = load_config(config_file(tmp_path, "  drop_watch_minutes: 0\n"))
@@ -211,7 +215,7 @@ def run_loop(tmp_path, config_path: str, minutes: float, *extra: str) -> int:
         "--loop", "--max-runtime", str(minutes),
         "--config", config_path,
         "--state", str(tmp_path / "seen.json"),
-        "--fixture", str(FIXTURES / "primary_live.html"),
+        "--fixture", str(FIXTURES / "primary_live.json"),
         *extra,
     ])
 
@@ -242,7 +246,7 @@ def test_once_outside_the_window_polls_when_the_drop_watch_is_on(tmp_path, clock
 
     main(["--once", "--dry-run", "--config", path,
           "--state", str(tmp_path / "seen.json"),
-          "--fixture", str(FIXTURES / "primary_live.html")])
+          "--fixture", str(FIXTURES / "primary_live.json")])
 
     assert len(state["polls"]) == 1
 

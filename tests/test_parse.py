@@ -1,102 +1,147 @@
-"""Parser tests - the encoded contract for the site's booking table.
-
-Every expectation here was verified against real responses (see the plan's
-"Verified site contract"), not inferred from documentation.
-"""
+"""Parser tests - the encoded contract for the site's listing API."""
 
 from __future__ import annotations
 
 import datetime as dt
+import json
 from decimal import Decimal
 
 import pytest
 
 from slotwatch.models import Availability
-from slotwatch.parse import infer_year, parse_availability, parse_table
+from slotwatch.parse import parse_games
+from slotwatch.site import Tab
 
-from .conftest import CAPTURE_DAY, TARGET_GAME_ID
+from .conftest import SITE, TARGET_GAME_ID, parse
+
+EVERYTHING = [Tab("all", "all")]
+
+
+def row(**changes) -> dict:
+    base = {
+        "lngGameID": 16854, "Fee": 16, "Gym": "Central Gym", "GymID": 50,
+        "Date": "01/08/2027", "Time": "7:30 pm - 10:00 pm", "Level": "Advanced",
+        "Status": None, "GameStatusAbbr": None, "Reserved": 21, "Max": 21,
+    }
+    return {**base, **changes}
+
+
+def one(**changes):
+    return parse_games({"result": [row(**changes)]}, EVERYTHING)
 
 
 # --------------------------------------------------------------------------
-# The live capture
+# A real response from the site
 # --------------------------------------------------------------------------
 
 
-def test_live_fixture_parses_all_24_rows(load):
-    result = parse_table(load("primary_live.html"), today=CAPTURE_DAY)
+def test_the_real_capture_parses_clean(load):
+    result = parse(load("api_capture.json"))
 
-    assert len(result.slots) == 24
-    assert result.is_empty_state is False
+    assert len(result.slots) == 16
     assert result.anomalies == ()
+    assert result.is_empty_state is False
 
 
-def test_target_slot_parsed_exactly(load):
-    result = parse_table(load("primary_live.html"), today=CAPTURE_DAY)
-    slot = next(s for s in result.slots if s.game_id == TARGET_GAME_ID)
+def test_a_real_row_is_read_exactly(load):
+    slots = {s.game_id: s for s in parse(load("api_capture.json"), tab="beacon").slots}
+    slot = slots["16855"]
 
-    assert slot.date_raw == "Sun 08/02"
-    assert slot.date == dt.date(2026, 8, 2)
+    assert slot.date_raw == "Fri 01/08"
+    assert slot.date == dt.date(2027, 1, 8)
     assert slot.gym == "Central Gym"
-    assert slot.level == "Intermediate - Court 1"
-    assert slot.time_raw == "4:00 pm - 7:30 pm"
+    assert slot.level == "Advanced Intermediate"
+    assert slot.time_raw == "7:30 pm - 10:00 pm"
+    assert slot.starts_at == dt.datetime(2027, 1, 8, 19, 30)
+    assert slot.ends_at == dt.datetime(2027, 1, 8, 22, 0)
     assert slot.fee == Decimal("16.00")
-    assert slot.availability is Availability.SOLD_OUT
-    assert slot.radio_disabled is True
-    assert slot.spaces_left == 0
+    assert slot.availability is Availability.LIMITED
+    assert slot.spaces_left == 7  # 21 places, 14 reserved
+    assert slot.status == ""
+    assert slots["16854"].availability is Availability.SOLD_OUT
 
 
-def test_live_fixture_availability_distribution(load):
-    """17 sold out / 5 open / 2 limited - counted from the real response."""
-    slots = parse_table(load("primary_live.html"), today=CAPTURE_DAY).slots
-    counts = {a: sum(1 for s in slots if s.availability is a) for a in Availability}
+def test_the_converted_capture_keeps_its_shape(load):
+    result = parse(load("primary_live.json"))
+    counts = {a: sum(s.availability is a for s in result.slots) for a in Availability}
+    target = next(s for s in result.slots if s.game_id == TARGET_GAME_ID)
 
     assert counts[Availability.SOLD_OUT] == 17
-    assert counts[Availability.OPEN] == 5
-    assert counts[Availability.LIMITED] == 2
-    assert counts[Availability.UNKNOWN] == 0
-
-
-def test_game_ids_are_unique_and_numeric(load):
-    slots = parse_table(load("primary_live.html"), today=CAPTURE_DAY).slots
-    ids = [s.game_id for s in slots]
-
-    assert len(set(ids)) == len(ids)
-    assert all(i.isdigit() for i in ids)
-
-
-def test_spaces_left_captured_for_limited_rows(load):
-    slots = parse_table(load("primary_live.html"), today=CAPTURE_DAY).slots
-    limited = sorted(s.spaces_left for s in slots if s.availability is Availability.LIMITED)
-
-    assert limited == [1, 2]
-
-
-def test_bookable_matches_radio_disabled_across_live_fixture(load):
-    """disabled <=> Sold Out held 17/17 and 7/7 on the real page. Lock it in."""
-    slots = parse_table(load("primary_live.html"), today=CAPTURE_DAY).slots
-
-    for slot in slots:
-        assert slot.availability.is_bookable is not slot.radio_disabled
+    assert counts[Availability.LIMITED] == 7
+    assert target.date_raw == "Sun 08/02"
+    assert target.level == "Intermediate - Court 1"
+    assert target.time_raw == "4:00 pm - 7:30 pm"
 
 
 # --------------------------------------------------------------------------
-# Empty state - the distinction that keeps silence honest
+# Tabs: one response, sorted into venues here
 # --------------------------------------------------------------------------
 
 
-def test_empty_state_is_zero_slots_not_an_error(load):
-    result = parse_table(load("primary_empty.html"), today=CAPTURE_DAY)
+def test_tabs_pick_rows_by_gym_and_day():
+    listing = {"result": [
+        row(lngGameID=1),
+        row(lngGameID=2, GymID=51),
+        row(lngGameID=3, Date="01/10/2027"),  # a Sunday
+    ]}
+    tabs = [Tab("fri", "Fri", gym_id=50, day="friday"), Tab("sun", "Sun", day="sunday")]
 
-    assert result.is_empty_state is True
-    assert result.slots == ()
+    result = parse_games(listing, tabs)
+
+    assert [(s.game_id, s.tab) for s in result.slots] == [("1", "fri"), ("3", "sun")]
     assert result.anomalies == ()
 
 
-def test_empty_state_picks_the_slot_table_not_the_waiver_table(load):
-    """primary_empty.html is a full page containing a second, unrelated table."""
-    result = parse_table(load("primary_empty.html"), today=CAPTURE_DAY)
+def test_a_listing_with_nothing_for_our_tabs_is_the_empty_state(load):
+    listing = json.loads(load("api_capture.json"))
+
+    result = parse_games(listing, [SITE.tabs["primary"]])  # Sundays; it lists only Fridays
 
     assert result.is_empty_state is True
+    assert result.anomalies == ()
+
+
+def test_an_unreadable_date_is_reported_not_dropped():
+    """The tab filters on weekday, so the row could otherwise vanish without a word."""
+    result = parse_games(
+        {"result": [row(Date="soon")]}, [Tab("fri", "Fri", gym_id=50, day="friday")]
+    )
+
+    assert [s.date for s in result.slots] == [None]
+    assert "unparseable date" in result.anomalies[0]
+
+
+# --------------------------------------------------------------------------
+# Availability
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "reserved, expected, left",
+    [
+        (21, Availability.SOLD_OUT, 0),
+        (20, Availability.LIMITED, 1),
+        (0, Availability.LIMITED, 21),
+        (23, Availability.SOLD_OUT, 0),  # overbooked by the office
+        ("lots", Availability.UNKNOWN, None),
+    ],
+)
+def test_availability_is_places_minus_reservations(reserved, expected, left):
+    slot = one(Reserved=reserved).slots[0]
+
+    assert (slot.availability, slot.spaces_left) == (expected, left)
+
+
+def test_unreadable_availability_is_reported_and_never_bookable():
+    result = one(Reserved="lots")
+
+    assert result.slots[0].availability.is_bookable is False
+    assert "unreadable availability" in result.anomalies[0]
+
+
+@pytest.mark.parametrize("field", ["Status", "GameStatusAbbr"])
+def test_a_status_from_the_site_is_kept(field):
+    assert one(**{field: "Cancelled"}).slots[0].status == "Cancelled"
 
 
 # --------------------------------------------------------------------------
@@ -104,124 +149,41 @@ def test_empty_state_picks_the_slot_table_not_the_waiver_table(load):
 # --------------------------------------------------------------------------
 
 
-def test_layout_change_reports_anomalies_and_still_returns_good_rows(load):
-    result = parse_table(load("layout_changed.html"), today=CAPTURE_DAY)
+def test_an_empty_listing_is_zero_slots_not_an_error(load):
+    result = parse(load("primary_empty.json"))
 
-    assert result.anomalies, "renamed header + malformed row must be reported"
-    # The critical assertion: degraded markup does NOT masquerade as "no slots".
-    assert result.slots, "must not silently return an empty slot list"
-    assert result.is_empty_state is False
-    assert len(result.slots) == 23  # the cell-short row is skipped, not guessed at
-
-
-def test_malformed_row_is_skipped_rather_than_mis_assigned(load):
-    """A row missing a <td> must not yield a Slot with shifted column data."""
-    result = parse_table(load("layout_changed.html"), today=CAPTURE_DAY)
-
-    assert "16193" not in {s.game_id for s in result.slots}
-    for slot in result.slots:
-        assert slot.level != slot.time_raw
-
-
-def test_missing_table_is_an_anomaly_not_an_empty_state():
-    result = parse_table("<html><body><p>nothing here</p></body></html>", today=CAPTURE_DAY)
-
+    assert result.is_empty_state is True
     assert result.slots == ()
+    assert result.anomalies == ()
+
+
+def test_drift_reports_anomalies_and_still_returns_the_good_rows(load):
+    result = parse(load("layout_changed.json"))
+
+    assert any("missing ['Level']" in a for a in result.anomalies)
+    assert any("unparseable fee 'TBD'" in a for a in result.anomalies)
+    assert len(result.slots) == 23  # the incomplete row is skipped, not guessed at
+    assert result.is_empty_state is False
+
+
+@pytest.mark.parametrize("payload", [None, [], {}, {"result": None}, {"result": {"1": {}}}])
+def test_an_unexpected_shape_is_an_anomaly_not_an_empty_listing(payload):
+    result = parse_games(payload, EVERYTHING)
+
     assert result.is_empty_state is False
     assert result.anomalies
 
 
-def test_empty_input_is_an_anomaly():
-    result = parse_table("", today=CAPTURE_DAY)
+@pytest.mark.parametrize("bad", ["a string", None, row(lngGameID="x1"), row(Max=None)])
+def test_a_row_that_cannot_be_trusted_is_skipped_and_reported(bad):
+    result = parse_games({"result": [bad, row(lngGameID=7)]}, EVERYTHING)
 
-    assert result.is_empty_state is False
-    assert result.anomalies
-
-
-# --------------------------------------------------------------------------
-# Availability vocabulary (closed set, verified on real data)
-# --------------------------------------------------------------------------
+    assert [s.game_id for s in result.slots] == ["7"]
+    assert len(result.anomalies) == 1
 
 
-@pytest.mark.parametrize(
-    "text,expected,spaces",
-    [
-        ("Sold Out", Availability.SOLD_OUT, 0),
-        ("sold out", Availability.SOLD_OUT, 0),
-        ("SOLD OUT", Availability.SOLD_OUT, 0),
-        ("Yes", Availability.OPEN, None),
-        ("yes", Availability.OPEN, None),
-        ("1 Space", Availability.LIMITED, 1),
-        ("2 Spaces", Availability.LIMITED, 2),
-        ("12 Spaces", Availability.LIMITED, 12),
-        ("", Availability.UNKNOWN, None),
-        ("Waitlist", Availability.UNKNOWN, None),
-        ("garbage", Availability.UNKNOWN, None),
-    ],
-)
-def test_parse_availability(text, expected, spaces):
-    assert parse_availability(text) == (expected, spaces)
-
-
-def test_unknown_availability_is_never_treated_as_bookable():
-    availability, _ = parse_availability("something new")
-
-    assert availability is Availability.UNKNOWN
-    assert availability.is_bookable is False
-
-
-# --------------------------------------------------------------------------
-# Year inference - the page never states a year
-# --------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    "month,day,today,expected",
-    [
-        (8, 2, dt.date(2026, 7, 26), 2026),  # same year, just ahead
-        (7, 26, dt.date(2026, 7, 26), 2026),  # today
-        (12, 28, dt.date(2026, 1, 5), 2025),  # Dec listing seen in Jan -> last year
-        (1, 4, dt.date(2025, 12, 28), 2026),  # Jan listing seen in Dec -> next year
-        (1, 15, dt.date(2026, 1, 5), 2026),
-        (12, 20, dt.date(2026, 12, 28), 2026),
-    ],
-)
-def test_infer_year_picks_the_nearest_plausible_date(month, day, today, expected):
-    assert infer_year(month, day, today) == expected
-
-
-def test_infer_year_handles_leap_day():
-    assert infer_year(2, 29, dt.date(2028, 2, 1)) == 2028
-
-
-def test_dates_are_ordered_and_all_sundays_in_live_fixture(load):
-    """the primary tab should only ever list Sundays - a cheap sanity net."""
-    slots = parse_table(load("primary_live.html"), today=CAPTURE_DAY).slots
-
-    assert {s.date.weekday() for s in slots} == {6}
-    assert min(s.date for s in slots) == dt.date(2026, 7, 26)
-    assert max(s.date for s in slots) == dt.date(2026, 8, 16)
-
-
-# --------------------------------------------------------------------------
-# The large archived page (different program, identical renderer)
-# --------------------------------------------------------------------------
-
-
-def test_archived_page_parses(load):
-    result = parse_table(load("archived_110_rows.html"), today=dt.date(2026, 1, 16))
+def test_the_large_capture_parses(load):
+    result = parse(load("archived_110_rows.json"))
 
     assert len(result.slots) == 110
-    assert result.is_empty_state is False
-
-
-def test_middle_radio_field_is_ignored(load):
-    """It was 24 on the live page and 0/6 in the archive with no relation to
-    availability. Parsing it would be a bug; assert nothing depends on it."""
-    archived = parse_table(load("archived_110_rows.html"), today=dt.date(2026, 1, 16))
-    limited = [s for s in archived.slots if s.availability is Availability.LIMITED]
-
-    assert limited, "archive has 'N Spaces' rows"
-    for slot in limited:
-        assert slot.spaces_left is not None
-        assert slot.spaces_left > 0
+    assert len({s.game_id for s in result.slots}) == 110

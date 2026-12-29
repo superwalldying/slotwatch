@@ -64,8 +64,8 @@ def diff(
     if reasons:
         events.append(Event(type=EventType.HEALTH, message=" | ".join(reasons)))
 
-    # The first successful poll only seeds memory. Pinging here would fire on all 24
-    # currently-listed rows, most of which are old news.
+    # The first successful poll only seeds memory. Pinging here would fire on every
+    # currently-listed row, most of which are old news.
     if state.is_cold:
         return events
 
@@ -137,7 +137,7 @@ def suppress_recent(
     kept: list[Event] = []
 
     for event in events:
-        window = health_window if event.type is EventType.HEALTH else cooldown
+        window = cooldown if event.slot else health_window
         last = state.notified.get(event.dedup_key)
         if last is None:
             kept.append(event)

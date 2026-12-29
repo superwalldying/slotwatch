@@ -13,27 +13,26 @@ import pytest
 
 from slotwatch.diff import diff, suppress_recent
 from slotwatch.models import Availability, EventType, ParseResult
-from slotwatch.parse import parse_table
 from slotwatch.state import State, mark_notified, record
 
-from .conftest import CAPTURE_DAY, TARGET_GAME_ID
+from .conftest import TARGET_GAME_ID, parse
 
 NOW = dt.datetime(2026, 7, 26, 13, 0, tzinfo=dt.UTC)
 
 
 @pytest.fixture
 def live(load):
-    return parse_table(load("primary_live.html"), today=CAPTURE_DAY)
+    return parse(load("primary_live.json"))
 
 
 @pytest.fixture
 def reopened(load):
-    return parse_table(load("primary_reopened.html"), today=CAPTURE_DAY)
+    return parse(load("primary_reopened.json"))
 
 
 @pytest.fixture
 def new_date(load):
-    return parse_table(load("primary_new_date.html"), today=CAPTURE_DAY)
+    return parse(load("primary_new_date.json"))
 
 
 @pytest.fixture
@@ -118,7 +117,6 @@ def test_new_but_sold_out_slot_is_a_listing_not_an_opening(warm, live):
         fee=None,
         availability=Availability.SOLD_OUT,
         spaces_left=0,
-        radio_disabled=True,
     )
     result = ParseResult(slots=live.slots + (extra,))
 
@@ -144,8 +142,7 @@ def test_becoming_sold_out_is_not_an_event(warm, live):
         slots=tuple(
             s.__class__(**{**{f: getattr(s, f) for f in s.__slots__},
                            "availability": Availability.SOLD_OUT,
-                           "spaces_left": 0,
-                           "radio_disabled": True})
+                           "spaces_left": 0})
             if s.availability.is_bookable else s
             for s in live.slots
         )

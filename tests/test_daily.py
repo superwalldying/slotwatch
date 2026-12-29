@@ -228,7 +228,7 @@ def _always_fail(*args, **kwargs):
 
 def test_a_failed_fetch_still_counts_as_an_attempt(config, monkeypatch):
     """Coverage is about attempts: a poll that could not read the page used a slot."""
-    monkeypatch.setattr("slotwatch.main.fetch_tab", _always_fail)
+    monkeypatch.setattr("slotwatch.main.fetch_games", _always_fail)
     state = open_day(State(), "2026-07-27")
 
     before = state.failure_streak

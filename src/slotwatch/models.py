@@ -9,31 +9,30 @@ from enum import StrEnum
 
 
 class Availability(StrEnum):
-    """The Available column is a closed vocabulary (verified on real data)."""
-
-    SOLD_OUT = "sold_out"  # "Sold Out"
-    OPEN = "open"  # "Yes" - open, remaining count not disclosed
-    LIMITED = "limited"  # "N Space" / "N Spaces"
-    UNKNOWN = "unknown"  # anything else - flagged, never acted on
+    SOLD_OUT = "sold_out"
+    LIMITED = "limited"  # open, with a known number of spaces left
+    # Open, count not disclosed. The site stopped doing this in the 2026-12 migration;
+    # kept because state files written before then still say it.
+    OPEN = "open"
+    UNKNOWN = "unknown"  # unreadable - flagged, never acted on
 
     @property
     def is_bookable(self) -> bool:
-        """UNKNOWN is deliberately not bookable: never ping on a string we don't grasp."""
+        """UNKNOWN is deliberately not bookable: never ping on what we don't grasp."""
         return self in (Availability.OPEN, Availability.LIMITED)
 
 
 @dataclass(frozen=True, slots=True)
 class Slot:
-    game_id: str  # first '#'-field of the radio value - the stable dedup key
-    date_raw: str  # "Sun 08/02" exactly as shown
-    date: dt.date | None  # year inferred; None if unparseable
+    game_id: str  # the site's own id - the stable dedup key, and what checkout buys
+    date_raw: str  # "Sun 08/02"
+    date: dt.date | None  # None if unparseable
     gym: str  # venue name as shown
     level: str  # "Intermediate - Court 1"
     time_raw: str  # "4:00 pm - 7:30 pm"
     fee: Decimal | None
     availability: Availability
     spaces_left: int | None  # set for LIMITED and SOLD_OUT(0); None for OPEN
-    radio_disabled: bool  # cross-checked against availability
     # Which configured tab this row came from. Lets alerts be grouped and attributed
     # per venue, and lets rules target a tab instead of matching venue text - the venue
     # strings are formatted inconsistently between tabs, so matching them is a trap.
@@ -42,15 +41,20 @@ class Slot:
     # these; time_raw stays the single source of truth for anything shown to a human.
     start_time: dt.time | None = None
     end_time: dt.time | None = None
-    # The checkbox value exactly as the page carries it ("16194#24#16.0"). game_id is
-    # only its first field; the booking form posts the whole thing, so the one-tap
-    # checkout link needs it verbatim. Present on sold-out rows too - a disabled
-    # checkbox still has its value in the HTML.
-    form_value: str = ""
+    # Whatever the site says about the session itself ("Cancelled"?). Empty on every row
+    # seen so far, so the vocabulary is unknown: shown in alerts, never auto-bought.
+    status: str = ""
 
     @property
     def label(self) -> str:
         return f"{self.date_raw} · {self.level} · {self.time_raw}"
+
+    @property
+    def starts_at(self) -> dt.datetime | None:
+        """Naive local wall-clock start, if it can be known."""
+        if self.date is None or self.start_time is None:
+            return None
+        return dt.datetime.combine(self.date, self.start_time)
 
     @property
     def ends_at(self) -> dt.datetime | None:
@@ -87,6 +91,8 @@ class EventType(StrEnum):
     # opened later - so this is the heads-up that a release is coming.
     LISTED = "listed"
     HEALTH = "health"
+    # The booking account's login has expired, so auto-checkout is off until it is renewed.
+    ACCOUNT = "account"
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,14 +100,14 @@ class Event:
     type: EventType
     slot: Slot | None = None
     previous: Availability | None = None
-    message: str | None = None  # populated for HEALTH
+    message: str | None = None  # populated for HEALTH and ACCOUNT
     rule_name: str | None = None  # set once a WatchRule claims it
 
     @property
     def dedup_key(self) -> str:
         """Identity for cooldown suppression."""
-        if self.type is EventType.HEALTH:
-            return "health"
+        if self.type in (EventType.HEALTH, EventType.ACCOUNT):
+            return self.type.value
         assert self.slot is not None
         return f"{self.slot.game_id}:{self.type.value}"
 
@@ -123,3 +129,21 @@ class WatchRule:
     triggers: frozenset[EventType] = field(
         default_factory=lambda: frozenset({EventType.NEW_SLOT, EventType.REOPENED})
     )
+    # Let the bot buy what this rule matches, when auto_checkout is switched on.
+    auto_buy: bool = False
+
+
+class OrderStatus(StrEnum):
+    """How an auto-checkout ended. See checkout.py."""
+
+    BOUGHT = "bought"  # paid from the wallet; ref is the receipt id
+    HELD = "held"  # awaiting card payment; ref is the payment page's token
+    FAILED = "failed"  # refused; nothing was ordered; ref is the reason
+    UNSURE = "unsure"  # no clear answer; may or may not exist
+
+
+@dataclass(frozen=True)
+class Order:
+    status: OrderStatus
+    slots: tuple[Slot, ...]
+    ref: str = ""

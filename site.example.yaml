@@ -6,42 +6,28 @@
 
 base_url: "https://www.example-booking.com/"
 
-# Appended to base_url unless you set `ajax_url` outright.
-ajax_path: "wp-admin/admin-ajax.php"
+# Where the site's JSON API lives, under base_url, and which sport to list.
+api_path: "API/portal"
+league: "VB"
 
-# The AJAX action name the site's own front-end posts when switching tabs.
-action: "REPLACE_ME"
+# Page a human should open to book. Defaults to base_url + "openplay/" + league.
+# book_url: "https://www.example-booking.com/openplay/VB"
 
-# Page a human should open to book, and the Referer to send with requests.
-book_url: "https://www.example-booking.com/?page_id=0&filter_id=1&gametypeid=1"
-referer: "https://www.example-booking.com/?page_id=0&filter_id=1&gametypeid=1"
-
-gametypeid: 1
-
-# buttonid/filterid come from the tab-switch calls in the page's own JavaScript.
+# The site lists every venue together. A tab picks out one venue, one weekday, or both;
+# each needs at least one of the two. The first polled tab to match a row claims it.
+#
+# gym_id is `GymID` in the listing's JSON: <base_url><api_path>/public/getOpenPlayGames/VB
 # `label` is cosmetic - it appears in Discord alerts.
-# Rules reference these keys via `tab:`, which is more robust than matching venue
-# text - venue names are often formatted inconsistently between tabs.
+# Rules reference these keys via `tab:`.
 tabs:
   primary:
     label: "Sunday sessions"
-    buttonid: 5
-    filterid: 18
+    day: sunday
   secondary:
     label: "Friday sessions"
-    buttonid: 3
-    filterid: 34
+    gym_id: 50
+    day: friday
     # book_url: "https://..."   # optional; overrides the site-wide book_url
 
-# Where the booking page's form posts (its <form action>). Defaults to
-# base_url + "registration-payment/"; set checkout_path or a full checkout_url if the
-# site differs. Only used to build the one-tap checkout setup link - the bot never
-# posts here itself.
-# checkout_path: "registration-payment/"
-
-# Structural, rarely need changing. Defaults suit a standard WordPress booking table.
-# field_name: "f_GameID"
-# empty_marker: "no open session"
-
-# Be honest about who you are; a contactable UA is good manners.
-# user_agent: "slotwatch/0.1 (personal booking-slot watcher; +mailto:you@example.com)"
+# Be honest about who you are.
+# user_agent: "slotwatch/0.2 (personal booking-slot watcher)"

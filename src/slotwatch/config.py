@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import datetime as dt
 from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -93,15 +94,33 @@ class NotifyConfig:
     # mention. Routine days stay silent; a day the scheduler mostly dropped does not.
     coverage_floor_percent: int = 75
     # Where docs/go.html is served (GitHub Pages). When set, every bookable alert row
-    # carries a one-tap checkout link. Holds no target details: the page learns where
-    # to post from setup done once in your own browser.
+    # carries a one-tap checkout link, and an unpaid order carries its payment link.
     checkout_link_base: str | None = None
+
+
+@dataclass(frozen=True)
+class CheckoutConfig:
+    """What the bot may buy by itself. See checkout.py."""
+
+    enabled: bool = False
+    # Environment variable holding the login cookie. Never the value itself.
+    session_env: str = "SITE_SESSION"
+    max_per_day: int = 1
+    max_fee: Decimal = Decimal("25")
+    # A session starting sooner than this is left alone. The site credits a cancellation
+    # only up to 12 hours before the start, so anything later could not be undone.
+    min_notice: dt.timedelta = dt.timedelta(hours=12)
+    # When the wallet is short: start the checkout anyway and send the payment link. The spot
+    # is not reserved until you pay.
+    hold_unfunded: bool = True
+    skip_dates: frozenset[dt.date] = frozenset()
 
 
 @dataclass(frozen=True)
 class Config:
     poll: PollConfig = field(default_factory=PollConfig)
     notify: NotifyConfig = field(default_factory=NotifyConfig)
+    checkout: CheckoutConfig = field(default_factory=CheckoutConfig)
     rules: list[WatchRule] = field(default_factory=list)
 
 
@@ -177,7 +196,7 @@ def load_config(path: str | Path, *, known_tabs: set[str] | None = None) -> Conf
         windows=tuple(_window(w) for w in (poll_raw.get("windows") or [])),
         jitter_seconds=int(poll_raw.get("jitter_seconds", 20)),
         failure_threshold=int(poll_raw.get("failure_threshold", 3)),
-        drop_watch=_drop_watch(poll_raw.get("drop_watch_minutes")),
+        drop_watch=_drop_watch(poll_raw),
     )
 
     notify = NotifyConfig(
@@ -195,16 +214,51 @@ def load_config(path: str | Path, *, known_tabs: set[str] | None = None) -> Conf
         ),
     )
 
-    return Config(poll=poll, notify=notify, rules=rules_from_config(raw.get("rules")))
+    return Config(
+        poll=poll, notify=notify, checkout=_checkout(raw.get("auto_checkout") or {}),
+        rules=rules_from_config(raw.get("rules")),
+    )
 
 
-def _drop_watch(value: Any) -> dt.timedelta | None:
+def _drop_watch(poll_raw: dict[str, Any]) -> dt.timedelta | None:
     """Off when absent, false or non-positive - never an error, for the same reason
     as _interval: a config typo must not stop the in-window polling too."""
-    if value is None or value is False:
-        return None
-    interval = dt.timedelta(minutes=float(value))
+    seconds = poll_raw.get("drop_watch_seconds")
+    if not seconds:
+        seconds = float(poll_raw.get("drop_watch_minutes") or 0) * 60
+    interval = dt.timedelta(seconds=float(seconds))
     return interval if interval > dt.timedelta(0) else None
+
+
+def _checkout(raw: dict[str, Any]) -> CheckoutConfig:
+    """Unlike the polling settings, a mistake here is an error, never a default: these
+    decide what gets bought. `enabled` must be a literal true for the same reason."""
+    default = CheckoutConfig()
+    unknown = set(raw) - {
+        "enabled", "session_env", "max_per_day", "max_fee", "min_notice_hours",
+        "hold_unfunded", "skip_dates",
+    }
+    if unknown:
+        raise ValueError(f"unknown auto_checkout setting(s): {sorted(unknown)}")
+    try:
+        skip = frozenset(
+            d if isinstance(d, dt.date) else dt.date.fromisoformat(str(d).strip())
+            for d in raw.get("skip_dates") or []
+        )
+        max_fee = Decimal(str(raw.get("max_fee", default.max_fee)))
+    except (ValueError, InvalidOperation) as exc:
+        raise ValueError(
+            "auto_checkout: skip_dates must be YYYY-MM-DD and max_fee a number"
+        ) from exc
+    return CheckoutConfig(
+        enabled=raw.get("enabled") is True,
+        session_env=str(raw.get("session_env", default.session_env)),
+        max_per_day=int(raw.get("max_per_day", default.max_per_day)),
+        max_fee=max_fee,
+        min_notice=dt.timedelta(hours=float(raw.get("min_notice_hours", 12))),
+        hold_unfunded=raw.get("hold_unfunded", True) is True,
+        skip_dates=skip,
+    )
 
 
 def local_now(config: Config, now: dt.datetime) -> dt.datetime:

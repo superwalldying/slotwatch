@@ -3,274 +3,301 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<!-- The booking site is never told this page exists: no Referer is sent with the
-     checkout POST, so its logs cannot lead anyone back to this repository. -->
+<!-- The payment page is never told this page exists: no Referer is sent with the POST. -->
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex">
-<title>slotwatch · one-tap checkout</title>
+<title>slotwatch · checkout</title>
 <style>
   :root { color-scheme: light dark; --fg: #1d1d1f; --muted: #6e6e73; --bg: #fff;
-          --card: #f5f5f7; --accent: #1a7f37; --warn: #9a6700; --line: #d2d2d7; }
+          --card: #f5f5f7; --accent: #1a7f37; --line: #d2d2d7; }
   @media (prefers-color-scheme: dark) {
     :root { --fg: #f5f5f7; --muted: #a1a1a6; --bg: #111; --card: #1c1c1e;
-            --accent: #3fb950; --warn: #d29922; --line: #3a3a3c; }
+            --accent: #238636; --line: #3a3a3c; }
   }
   * { box-sizing: border-box; }
   body { margin: 0; font: 16px/1.45 system-ui, -apple-system, Segoe UI, sans-serif;
          color: var(--fg); background: var(--bg); }
-  main { max-width: 30rem; margin: 0 auto; padding: 1.25rem 1rem 3rem; }
+  main { max-width: 34rem; margin: 0 auto; padding: 1.25rem 1rem 3rem; }
   h1 { font-size: 1.25rem; margin: 0 0 .75rem; }
-  p { margin: .5rem 0; }
+  p, li { margin: .5rem 0; }
+  ol { padding-left: 1.25rem; }
   .muted { color: var(--muted); font-size: .9rem; }
-  .card { background: var(--card); border-radius: 12px; padding: 1rem; margin: 1rem 0; }
-  label { display: block; font-size: .85rem; color: var(--muted); margin: .75rem 0 .25rem; }
-  input[type=text], input[type=email], input[type=url] {
-    width: 100%; padding: .7rem .75rem; font: inherit; color: inherit;
-    background: var(--bg); border: 1px solid var(--line); border-radius: 8px; }
-  button { font: inherit; font-weight: 600; padding: .8rem 1rem; border-radius: 10px;
-           border: 0; cursor: pointer; width: 100%; margin-top: 1rem; }
-  .primary { background: var(--accent); color: #fff; }
-  .secondary { background: transparent; color: var(--fg); border: 1px solid var(--line); }
-  .warn { color: var(--warn); }
-  table { width: 100%; border-collapse: collapse; font-size: .9rem; }
-  td { padding: .35rem 0; border-bottom: 1px solid var(--line); vertical-align: top;
-       word-break: break-all; }
-  td:first-child { color: var(--muted); width: 38%; padding-right: .5rem; word-break: normal; }
+  textarea { width: 100%; height: 12rem; padding: .75rem; font: 12px/1.4 ui-monospace, monospace;
+             color: inherit; background: var(--card); border: 1px solid var(--line);
+             border-radius: 8px; white-space: pre; }
+  button { font: inherit; font-weight: 600; padding: .8rem 1rem; border-radius: 10px; border: 0;
+           cursor: pointer; width: 100%; margin-top: .75rem; background: var(--accent); color: #fff; }
+  button.plain { background: transparent; color: var(--fg); border: 1px solid var(--line); }
   [hidden] { display: none !important; }
 </style>
 </head>
 <body>
 <main>
-  <noscript><p class="warn">This page needs JavaScript to build the checkout form.</p></noscript>
+  <noscript><p>This page needs JavaScript.</p></noscript>
 
-  <!-- Shown while auto-submitting. -->
-  <section id="going" hidden>
-    <h1>Checking out…</h1>
-    <p id="going-what" class="muted"></p>
+  <section id="pay" hidden>
+    <h1>Opening the payment page…</h1>
     <p class="muted">If nothing happens in a few seconds, tap the button.</p>
-    <button class="primary" id="going-button" type="button">Continue to checkout</button>
+    <button id="pay-button" type="button">Continue to payment</button>
   </section>
 
-  <!-- Review mode: shows exactly what would be sent, submits only on request. -->
-  <section id="review" hidden>
-    <h1>Preview — nothing has been sent</h1>
-    <p class="muted">This is the form the one-tap link would submit for you.</p>
-    <div class="card"><table id="review-table"></table></div>
-    <p class="warn">Don't submit this for a session that is sold out: the site may not
-      check, and you'd be left with a registration that can never be filled.</p>
-    <button class="secondary" id="review-submit" type="button">Submit for real</button>
-    <button class="secondary" id="review-edit" type="button">Edit my details</button>
-  </section>
-
-  <!-- Setup: the only place the checkout address is ever set. -->
   <section id="setup" hidden>
     <h1>One-tap checkout setup</h1>
-    <p class="muted">Done once per browser. Use the browser you book from, and set Discord
-      to open links there — this page remembers you only in the browser you set it up
-      in.</p>
-    <p class="muted">Your details are saved only in this browser. They are not in the
-      link, not on any server, and the watcher never sees them.</p>
-    <form id="setup-form" class="card" autocomplete="on">
-      <label for="first">First name</label>
-      <input id="first" name="given-name" type="text" autocomplete="given-name" required>
-      <label for="last">Last name</label>
-      <input id="last" name="family-name" type="text" autocomplete="family-name" required>
-      <label for="email">Email address</label>
-      <input id="email" name="email" type="email" autocomplete="email" required>
-      <label for="target">Checkout address (the booking form's address)</label>
-      <input id="target" name="target" type="url" required placeholder="https://…">
-      <p id="target-note" class="muted" hidden></p>
-      <p class="muted">By saving, you agree that each checkout made from this page ticks the
-        site's waiver box for you — the same box you'd tick by hand. Read the waiver on the
-        site first.</p>
-      <button class="primary" type="submit">Save</button>
-    </form>
-    <button class="secondary" id="forget" type="button" hidden>Forget me on this browser</button>
-    <p id="setup-status" class="muted"></p>
+    <p>Do this once, in the browser you book from. After that, tapping ⚡ Checkout in an
+      alert places the order straight away.</p>
+    <ol>
+      <li>Install a userscript manager: <b>Userscripts</b> for Safari on iPhone, or
+        <b>Tampermonkey</b> for Firefox or Edge on Android, and for any desktop browser.</li>
+      <li>Add the script below as a new script, and allow it on the booking site.</li>
+      <li>Log in to the booking site in this browser, and stay logged in.</li>
+      <li>In Discord, turn off opening links in the in-app browser.</li>
+    </ol>
+    <p><b>A tap can spend money.</b> If your wallet on the site covers the price, the order
+      completes at once, with no further question. If not, you land on the card page.</p>
+    <p>By installing it you agree that each order accepts the site's waiver for you, the
+      same box you'd tick by hand. Read the waiver on the site first.</p>
+    <textarea id="script" readonly spellcheck="false" aria-label="The userscript"></textarea>
+    <button id="copy" type="button">Copy the script</button>
+    <button id="download" class="plain" type="button">Download it as a file</button>
+    <p id="setup-status" class="muted" role="status"></p>
   </section>
 
-  <!-- Nothing to do. -->
   <section id="idle" hidden>
-    <h1>One-tap checkout</h1>
-    <p id="idle-message" class="muted">Ready. Open a ⚡ Checkout link from an alert.</p>
-    <button class="secondary" id="idle-edit" type="button">Edit my details</button>
+    <h1>slotwatch checkout</h1>
+    <p id="idle-message" class="muted">Nothing to do here. Open a link from an alert.</p>
   </section>
 </main>
 
+<!-- The userscript. Setup fills in the three __NAMES__; nothing here names the site. -->
+<script type="text/plain" id="template">// ==UserScript==
+// @name         slotwatch checkout
+// @namespace    slotwatch
+// @version      2.0
+// @description  Orders the sessions in a slotwatch alert link, in one tap
+// @match        __ORIGIN__/*
+// @run-at       document-start
+// @grant        none
+// @noframes
+// ==/UserScript==
+(() => {
+  "use strict";
+  const API = "__API__";
+  const KEY = "__KEY__";
+  const PAY_URL = "https://accept.authorize.net/payment/payment";
+  const DONE = "slotwatch.ordered";
+  const DAY = 24 * 60 * 60 * 1000;
+
+  const link = new URLSearchParams(location.hash.slice(1));
+  if (!link.has("slotwatch")) return;
+  // Gone before anything else happens, so neither Back nor a reload can order again.
+  history.replaceState(history.state, "", location.pathname + location.search);
+
+  // The key is what separates an alert's link from one any other page could send you to.
+  const ids = link.get("slotwatch").split(",");
+  if (link.get("k") !== KEY || ids.length > 4 || !ids.every((id) => /^\d+$/.test(id))) return;
+
+  const panel = document.createElement("div");
+  panel.style.cssText = "position:fixed;inset:0;z-index:2147483647;background:#fff;color:#1d1d1f;"
+    + "font:18px/1.5 system-ui,sans-serif;padding:20vh 24px 24px;text-align:center;overflow:auto";
+  // This early the page may not have a root element yet. The order doesn't wait for one.
+  const attach = () => document.documentElement && document.documentElement.appendChild(panel);
+  if (!attach()) {
+    const watcher = new MutationObserver(() => attach() && watcher.disconnect());
+    watcher.observe(document, { childList: true });
+  }
+
+  const say = (text, buttons = []) => {
+    panel.textContent = "";
+    for (const line of text.split("\n")) {
+      const p = document.createElement("p");
+      p.textContent = line;
+      p.style.cssText = "margin:0 auto 12px;max-width:30rem";
+      panel.appendChild(p);
+    }
+    for (const [label, action] of buttons) {
+      const b = document.createElement("button");
+      b.textContent = label;
+      b.style.cssText = "display:block;width:100%;max-width:30rem;margin:12px auto;padding:14px;"
+        + "font:600 17px system-ui,sans-serif;border:0;border-radius:10px;background:#1a7f37;color:#fff";
+      b.addEventListener("click", action);
+      panel.appendChild(b);
+    }
+  };
+  const go = (path) => () => location.assign(path);
+  const close = ["Show the site", () => panel.remove()];
+  const mine = ["My sessions", go("/profile/reservations")];
+
+  const ordered = () => {
+    try {
+      const all = Object.entries(JSON.parse(localStorage.getItem(DONE)) || {});
+      return Object.fromEntries(all.filter(([, at]) => Date.now() - at < DAY));
+    } catch (_) {
+      return {};
+    }
+  };
+  const remember = (rows) => {
+    const all = ordered();
+    for (const id of rows) all[id] = Date.now();
+    localStorage.setItem(DONE, JSON.stringify(all));
+  };
+
+  const pay = (token) => {
+    const form = document.createElement("form");
+    form.method = "post";
+    form.action = PAY_URL;
+    const input = document.createElement("input");
+    input.type = "hidden";
+    input.name = "token";
+    input.value = token;
+    form.appendChild(input);
+    panel.appendChild(form);
+    const send = () => (form.isConnected ? form.submit() : setTimeout(send, 10));
+    send();
+  };
+
+  const order = async (rows) => {
+    say("Checking out…");
+    let answer;
+    try {
+      const response = await fetch(`${API}/openPlayStartCheckout`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ cartGameIDs: rows, shouldUseWallet: true }),
+      });
+      answer = await response.json();
+    } catch (_) {
+      // It may have gone through, so this never offers to try again by itself.
+      return say("The site didn't answer, so the order may or may not exist.\n"
+        + "Check your sessions before trying again.", [mine, close]);
+    }
+
+    if (answer.status === "Success" && answer.completionReceipt) {
+      remember(rows);
+      say("Bought with your wallet.");
+      return location.replace(`/checkout/receipt/${encodeURIComponent(answer.completionReceipt)}`);
+    }
+    if (answer.status === "Success" && answer.token) {
+      remember(rows);
+      say("Opening the payment page…");
+      return pay(answer.token);
+    }
+    if (answer.badAuth) {
+      return say("You're logged out here, so nothing was ordered.\n"
+        + "Log in, then tap the alert's link again.", [["Log in", go("/login")], close]);
+    }
+
+    const refused = new Map((Array.isArray(answer.failedGames) ? answer.failedGames : [])
+      .filter((g) => g && g.gameID != null)
+      .map((g) => [String(g.gameID), String(g.error || "refused")]));
+    const rest = rows.filter((id) => !refused.has(id));
+    const reasons = [...new Set(refused.values())].join("\n")
+      || answer.message || "The site refused the order.";
+    // Refused outright, so ordering the others is safe - and they are still being raced for.
+    if (rest.length && rest.length < rows.length) return order(rest);
+    return say(`Nothing was ordered.\n${reasons}`, [close]);
+  };
+
+  const again = ids.filter((id) => id in ordered());
+  if (again.length) {
+    say("You already checked this out from this browser in the last day.",
+      [mine, ["Order again anyway", () => order(ids)], close]);
+  } else {
+    order(ids);
+  }
+})();
+</script>
+
 <script>
 "use strict";
-// The booking form's field names, read from the site's public page and its openplay.js.
-// No site is named anywhere in this file: where the form goes comes only from setup.
-const KEY = "slotwatch.checkout.v1";
-const VALUE_RE = /^\d+#\d+#\d+(\.\d+)?$/;
-const MAX_ROWS = 4;  // the site's own "You may select up to 4 dates"
+const PAY_URL = "https://accept.authorize.net/payment/payment";
+const TOKEN_RE = /^[A-Za-z0-9+\/=_.-]+$/;
 
 const $ = (id) => document.getElementById(id);
 const show = (id) => {
-  for (const s of ["going", "review", "setup", "idle"]) $(s).hidden = s !== id;
+  for (const s of ["pay", "setup", "idle"]) $(s).hidden = s !== id;
 };
 
-function loadSetup() {
-  try {
-    const raw = JSON.parse(localStorage.getItem(KEY) || "null");
-    if (raw && raw.first && raw.last && raw.email && validTarget(raw.target)) return raw;
-  } catch (_) {}
-  return null;
-}
-
-function validTarget(value) {
-  try {
-    const url = new URL(value);
-    return url.protocol === "https:";
-  } catch (_) {
-    return false;
-  }
-}
-
-function parseLink() {
-  const params = new URLSearchParams(location.hash.slice(1));
-  const values = (params.get("g") || "").split(",").map((v) => v.trim()).filter(Boolean);
-  const gameType = params.get("t") || "1";
-  return {
-    values,
-    // Malformed input does nothing at all, rather than something half-right.
-    valid: values.length > 0 && values.length <= MAX_ROWS
-      && values.every((v) => VALUE_RE.test(v)) && /^\d+$/.test(gameType),
-    gameType,
-    review: params.get("review") === "1",
-    setupTarget: params.get("setup"),
-  };
-}
-
-function fields(setup, link) {
-  // Exactly what the site's own form posts: one f_GameID per ticked row, All_GameID as
-  // those values joined with "|" (openplay.js update_game_ids), the contact block with
-  // the email confirmed, and the waiver checkbox's default value.
-  const out = [["f_GameTypeID", link.gameType], ["All_GameID", link.values.join("|")]];
-  for (const v of link.values) out.push(["f_GameID", v]);
-  out.push(["f_first_name", setup.first], ["f_last_name", setup.last],
-           ["f_email", setup.email], ["f_cemail", setup.email], ["I_agree", "on"]);
-  return out;
-}
-
-function submit(setup, link) {
+function pay(token) {
+  // The only place this page ever posts to. A link supplies the token, never the address.
   const form = document.createElement("form");
   form.method = "post";
-  form.action = setup.target;
-  for (const [name, value] of fields(setup, link)) {
-    const input = document.createElement("input");
-    input.type = "hidden";
-    input.name = name;
-    input.value = value;
-    form.appendChild(input);
-  }
+  form.action = PAY_URL;
+  const input = document.createElement("input");
+  input.type = "hidden";
+  input.name = "token";
+  input.value = token;
+  form.appendChild(input);
   document.body.appendChild(form);
   form.submit();
 }
 
-function sessionsText(link) {
-  const ids = link.values.map((v) => v.split("#")[0]);
-  return `${ids.length} session${ids.length === 1 ? "" : "s"}: ${ids.join(", ")}`;
-}
-
-function openSetup(message) {
-  const setup = loadSetup();
-  const link = parseLink();
-  if (setup) {
-    $("first").value = setup.first;
-    $("last").value = setup.last;
-    $("email").value = setup.email;
-    $("target").value = setup.target;
+function buildScript(api, key) {
+  let url;
+  try {
+    url = new URL(api);
+  } catch (_) {
+    return null;
   }
-  const offered = link.setupTarget && validTarget(link.setupTarget) ? link.setupTarget : null;
-  if (offered) {
-    $("target").value = offered;
-    const note = $("target-note");
-    note.hidden = false;
-    note.textContent = setup && setup.target !== offered
-      ? `Filled in from your link. Currently saved: ${setup.target}`
-      : "Filled in from your link.";
-  }
-  $("forget").hidden = !setup;
-  $("setup-status").textContent = message || "";
-  show("setup");
+  // Both go into code you are about to install, so neither may hold anything but itself.
+  if (url.protocol !== "https:" || !/^[A-Za-z0-9.-]+$/.test(url.host)
+      || !/^[A-Za-z0-9\/_-]+$/.test(url.pathname) || !/^[0-9a-f]{16}$/.test(key)) return null;
+  return $("template").textContent
+    .replaceAll("__ORIGIN__", url.origin)
+    .replaceAll("__API__", url.origin + url.pathname)
+    .replaceAll("__KEY__", key);
 }
 
 function route() {
-  const link = parseLink();
-  const setup = loadSetup();
-
-  if (link.setupTarget !== null) return openSetup();
-  if (!link.values.length) {
-    if (!setup) return openSetup();
-    $("idle-message").textContent = "Ready. Open a ⚡ Checkout link from an alert.";
-    return show("idle");
-  }
-  if (!link.valid) {
-    $("idle-message").textContent = "That link doesn't look like a checkout link, so nothing was sent.";
-    return show("idle");
-  }
-  if (!setup) {
-    return openSetup("Set up once, then this checkout continues automatically.");
-  }
-  if (link.review) {
-    const table = $("review-table");
-    table.textContent = "";
-    for (const [name, value] of [["(posts to)", setup.target], ...fields(setup, link)]) {
-      const row = table.insertRow();
-      row.insertCell().textContent = name;
-      row.insertCell().textContent = value;
+  // Not URLSearchParams for the token: it would turn every "+" into a space.
+  const hash = location.hash.slice(1);
+  if (hash.startsWith("pay=")) {
+    let token = hash.slice(4);
+    try { token = decodeURIComponent(token); } catch (_) {}
+    if (!TOKEN_RE.test(token)) {
+      $("idle-message").textContent = "That payment link is damaged, so nothing was sent.";
+      return show("idle");
     }
-    return show("review");
+    $("pay-button").onclick = () => pay(token);
+    show("pay");
+    return pay(token);
   }
-  $("going-what").textContent = sessionsText(link);
-  show("going");
-  submit(setup, link);
+  const params = new URLSearchParams(hash);
+  if (params.has("setup")) {
+    const script = buildScript(params.get("setup"), params.get("k") || "");
+    if (!script) {
+      $("idle-message").textContent = "That setup link is damaged. Use the one in the latest deploy check.";
+      return show("idle");
+    }
+    $("script").value = script;
+    return show("setup");
+  }
+  if (params.has("g")) {
+    $("idle-message").textContent =
+      "That link is from before the booking site moved, and no longer works.";
+  }
+  show("idle");
 }
 
-$("setup-form").addEventListener("submit", (event) => {
-  event.preventDefault();
-  const target = $("target").value.trim();
-  if (!validTarget(target)) {
-    $("setup-status").textContent = "The checkout address must start with https://";
-    return;
+$("copy").addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText($("script").value);
+    $("setup-status").textContent = "Copied.";
+  } catch (_) {
+    $("script").select();
+    $("setup-status").textContent = "Couldn't copy it for you. It's selected: copy it by hand.";
   }
-  localStorage.setItem(KEY, JSON.stringify({
-    first: $("first").value.trim(),
-    last: $("last").value.trim(),
-    email: $("email").value.trim(),
-    target,
-  }));
-  const link = parseLink();
-  if (link.setupTarget !== null) {
-    // Drop the setup fragment so a reload cannot re-offer it.
-    history.replaceState(null, "", location.pathname);
-  }
-  route();
-  if (!link.values.length) $("idle-message").textContent = "Saved. Checkout links from alerts will now work in this browser.";
 });
-
-$("forget").addEventListener("click", () => {
-  localStorage.removeItem(KEY);
-  for (const id of ["first", "last", "email", "target"]) $(id).value = "";
-  $("forget").hidden = true;
-  $("setup-status").textContent = "Forgotten. Nothing is stored in this browser now.";
+$("download").addEventListener("click", () => {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([$("script").value], { type: "text/javascript" }));
+  a.download = "slotwatch-checkout.user.js";
+  a.click();
 });
-
-$("going-button").addEventListener("click", () => {
-  const setup = loadSetup();
-  const link = parseLink();
-  if (setup && link.valid) submit(setup, link);
-});
-$("review-submit").addEventListener("click", () => {
-  const setup = loadSetup();
-  const link = parseLink();
-  if (setup && link.valid) submit(setup, link);
-});
-$("review-edit").addEventListener("click", () => openSetup());
-$("idle-edit").addEventListener("click", () => openSetup());
 window.addEventListener("hashchange", route);
 
+// The previous version of this page kept your name and email here. Nothing needs them now.
+localStorage.removeItem("slotwatch.checkout.v1");
 route();
 </script>
 </body>

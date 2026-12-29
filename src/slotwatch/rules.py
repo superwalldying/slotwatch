@@ -25,9 +25,9 @@ _WEEKDAYS = {
 
 DEFAULT_TRIGGERS = frozenset({EventType.NEW_SLOT, EventType.REOPENED})
 
-# HEALTH is deliberately not rule-filterable: a broken scraper has to reach you even
-# when nothing you watch is on the page.
-_ALWAYS_DELIVER = {EventType.HEALTH}
+# Deliberately not rule-filterable: a broken scraper, or a login that has expired, has to
+# reach you even when nothing you watch is on the page.
+_ALWAYS_DELIVER = {EventType.HEALTH, EventType.ACCOUNT}
 
 
 def _is_wildcard(value: str | None) -> bool:
@@ -146,6 +146,7 @@ def rules_from_config(entries: list[dict[str, Any]] | None) -> list[WatchRule]:
                 weekday=_opt(entry.get("weekday")),
                 match=match,
                 triggers=triggers,
+                auto_buy=entry.get("auto_buy") is True,
             )
         )
 

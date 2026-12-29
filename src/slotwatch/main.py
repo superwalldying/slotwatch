@@ -1,6 +1,6 @@
 """Entrypoint: wire the pure core to the two network edges.
 
-Target details (domain, endpoint, tab ids, venue labels) come from the runtime site
+Target details (domain, endpoint, gym ids, venue labels) come from the runtime site
 profile - see site.py and site.example.yaml. Nothing identifying is committed.
 
 Two modes matter:
@@ -13,7 +13,7 @@ are throttled, drift 5-15 minutes routinely, and get dropped under load. Letting
 merely *start* a job that then paces itself converts unreliable scheduling into a
 reliable cadence.
 
-Outside the configured windows, a loop with `drop_watch_minutes` set keeps polling at
+Outside the configured windows, a loop with a drop watch set keeps polling at
 that slower cadence instead of sleeping until the next window: batch drops are published
 at whatever hour the venue chooses. Those polls are not counted against the day's
 schedule, so the daily coverage figure still measures the windows alone.
@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import json
 import logging
 import os
 import random
@@ -30,6 +31,7 @@ import sys
 import time
 from pathlib import Path
 
+from .checkout import Account, AccountError, Buyer, SessionExpired, Unanswered, parse_cookie
 from .config import (
     DEFAULT_INTERVAL,
     Config,
@@ -42,20 +44,21 @@ from .config import (
     next_open,
 )
 from .diff import diff, has_ended, suppress_recent
-from .fetch import FetchError, build_session, fetch_tab
+from .fetch import FetchError, build_session, fetch_games
 from .format import (
     build_day_end,
     build_day_start,
+    build_order_payload,
     build_payload,
     build_test_ping,
-    checkout_link,
     checkout_setup_link,
     classify_mention,
     describe_duration,
+    link_key,
 )
 from .models import Event, EventType, ParseResult
 from .notify import NotifyError, send
-from .parse import parse_table
+from .parse import parse_games
 from .rules import filter_events
 from .site import Site, SiteConfigError, load_site
 from .state import (
@@ -89,49 +92,12 @@ def _utcnow() -> dt.datetime:
     return dt.datetime.now(dt.UTC)
 
 
-def collect(
-    config: Config,
-    site: Site,
-    *,
-    today: dt.date,
-    session=None,
-    fixture: str | None = None,
-) -> ParseResult:
-    """Read every configured tab and fold them into one observation.
-
-    Aggregating before diffing matters: state.slots is keyed by game_id across all
-    tabs, so recording one tab at a time would erase the others.
-    """
-    def parse(html: str, tab: str = "") -> ParseResult:
-        return parse_table(
-            html,
-            today=today,
-            tab=tab,
-            field_name=site.field_name,
-            empty_marker=site.empty_marker,
-        )
-
-    if fixture is not None:
-        # A fixture stands in for the first configured tab.
-        return parse(fixture, tab=config.poll.tabs[0] if config.poll.tabs else "")
-
-    slots: tuple = ()
-    anomalies: tuple = ()
-    empties = 0
-
-    for key in config.poll.tabs:
-        html = fetch_tab(site.tab(key), site, session=session)
-        result = parse(html, tab=key)
-        slots += result.slots
-        anomalies += tuple(f"[{key}] {a}" for a in result.anomalies)
-        empties += int(result.is_empty_state)
-
-    return ParseResult(
-        slots=slots,
-        # Only "everything is empty" counts as the empty state.
-        is_empty_state=empties == len(config.poll.tabs) and not slots,
-        anomalies=anomalies,
+def collect(config: Config, site: Site, *, session=None, fixture: str | None = None) -> ParseResult:
+    """One observation of every configured tab. A fixture is a saved API response."""
+    payload = (
+        json.loads(fixture) if fixture is not None else fetch_games(site, session=session)
     )
+    return parse_games(payload, [site.tab(key) for key in config.poll.tabs])
 
 
 def poll_once(
@@ -145,12 +111,13 @@ def poll_once(
     dry_run: bool = False,
     webhook_url: str | None = None,
     mention: str | None = None,
+    buyer: Buyer | None = None,
 ) -> tuple[State, list[Event]]:
-    local = local_now(config, now)
-    today = local.date()
+    # Naive, because a session's advertised time is wall-clock at the venue.
+    now_local = local_now(config, now).replace(tzinfo=None)
 
     try:
-        result = collect(config, site, today=today, session=session, fixture=fixture)
+        result = collect(config, site, session=session, fixture=fixture)
     except FetchError as exc:
         state = record_failure(state)
         log.warning("fetch failed (streak %d): %s", state.failure_streak, exc)
@@ -175,14 +142,25 @@ def poll_once(
         state, result,
         now=now,
         failure_threshold=config.poll.failure_threshold,
-        # Naive, because a session's advertised time is wall-clock at the venue.
-        now_local=local.replace(tzinfo=None),
+        now_local=now_local,
     )
     matched = filter_events(events, config.rules)
+    notes: dict[str, str] = {}
+
+    if buyer is not None and not dry_run:
+        # Before any alert goes out: the order is the race, the message is not.
+        state, notes = buyer.handle(events, config.rules, state, now=now, now_local=now_local)
+        # An ordered slot gets its own message below, and one you already have is not news.
+        mine = {s.game_id for order in buyer.outbox for s in order.slots}
+        if buyer.standing:
+            mine |= buyer.standing.owned_ids
+        matched = [e for e in matched if e.slot is None or e.slot.game_id not in mine]
+        matched += buyer.notice()
+        _tell_orders(config, site, buyer, webhook_url=webhook_url, mention=mention)
 
     state, sent, delivery_failed = _deliver(
         config, state, matched, site, now=now, dry_run=dry_run,
-        webhook_url=webhook_url, mention=mention,
+        webhook_url=webhook_url, mention=mention, notes=notes,
     )
 
     if delivery_failed:
@@ -196,6 +174,25 @@ def poll_once(
     recorded = record(state, result, now=now)
     _log_filled(state, recorded)
     return recorded, sent
+
+
+def _tell_orders(
+    config: Config, site: Site, buyer: Buyer, *, webhook_url: str | None, mention: str | None
+) -> None:
+    """Report each order placed. One that cannot be delivered stays for the next poll."""
+    undelivered = []
+    for order in buyer.outbox:
+        payload = build_order_payload(
+            order, origin=site.origin, checkout_base=config.notify.checkout_link_base,
+            mention=mention, username=config.notify.username,
+            avatar_url=config.notify.avatar_url,
+        )
+        try:
+            send(payload, webhook_url or "")
+        except NotifyError as exc:
+            log.error("could not report an order: %s", exc)
+            undelivered.append(order)
+    buyer.outbox = undelivered
 
 
 def _log_filled(before: State, after: State) -> None:
@@ -222,6 +219,7 @@ def _deliver(
     dry_run: bool,
     webhook_url: str | None,
     mention: str | None,
+    notes: dict[str, str] | None = None,
 ) -> tuple[State, list[Event], bool]:
     """Returns (state, actually-sent events, delivery_failed)."""
     to_send = suppress_recent(
@@ -243,8 +241,12 @@ def _deliver(
         to_send, mention=mention, tab_label=label, book_url=site.book_url,
         tab_display=site.tab_display(),
         username=config.notify.username, avatar_url=config.notify.avatar_url,
-        checkout_base=config.notify.checkout_link_base,
-        game_types={key: tab.gametypeid for key, tab in site.tabs.items()},
+        # A dry run logs its payload, and Actions logs are public, so the key stays out.
+        checkout_key=(
+            link_key(webhook_url)
+            if config.notify.checkout_link_base and not dry_run else None
+        ),
+        notes=notes, login_url=f"{site.origin}/login",
     )
 
     for event in to_send:
@@ -265,6 +267,47 @@ def _deliver(
     return mark_notified(state, to_send, now=now), to_send, False
 
 
+def build_buyer(config: Config, site: Site) -> Buyer | None:
+    """The auto-checkout, if it is switched on and has a login. Needs both on purpose."""
+    if not config.checkout.enabled:
+        return None
+    cookie = os.environ.get(config.checkout.session_env) or ""
+    if not parse_cookie(cookie):
+        log.warning(
+            "auto_checkout is enabled but %s holds no login cookie; nothing will be bought",
+            config.checkout.session_env,
+        )
+        return None
+    return Buyer(Account(site, cookie), config.checkout)
+
+
+def describe_checkout(config: Config, site: Site) -> str:
+    """For the deploy check: is auto-checkout ready?
+
+    Reads the account but orders nothing. Goes to Discord, never to the public log.
+    """
+    if not config.checkout.enabled:
+        return "off."
+    buyer = build_buyer(config, site)
+    if buyer is None:
+        return f"**not working** — `{config.checkout.session_env}` holds no login cookie."
+    try:
+        standing = buyer.account.standing()
+    except SessionExpired:
+        return "**not working** — the login has expired."
+    except (AccountError, Unanswered):
+        return "**not working** — could not read your account."
+    finally:
+        buyer.account.close()
+    rules = [r.name for r in config.rules if r.enabled and r.auto_buy]
+    if not rules:
+        return "**on, but no rule has `auto_buy: true`**, so nothing will be bought."
+    return (
+        f"**on** for {', '.join(rules)} — wallet ${standing.balance:.2f}, "
+        f"at most {config.checkout.max_per_day} a day."
+    )
+
+
 def run_test_ping(
     config: Config,
     site: Site,
@@ -278,23 +321,22 @@ def run_test_ping(
     """Fetch once and report what the bot can see. Never touches state.
 
     Runs on every code update so a broken secret, an invalid site profile or drifted
-    markup surfaces immediately - rather than as weeks of silence that looks exactly
+    listing surfaces immediately - rather than as weeks of silence that looks exactly
     like "nothing has opened up".
     """
-    now = _utcnow()
-    local = local_now(config, now)
-    today = local.date()
+    now_local = local_now(config, _utcnow()).replace(tzinfo=None)
     label = (
         site.tab(config.poll.tabs[0]).label
         if len(config.poll.tabs) == 1
         else "watched sessions"
     )
 
+    checkout_status = describe_checkout(config, site)
     session = None if fixture else build_session(site)
     error: str | None = None
     result = ParseResult()
     try:
-        result = collect(config, site, today=today, session=session, fixture=fixture)
+        result = collect(config, site, session=session, fixture=fixture)
     except FetchError as exc:
         error = str(exc)
     finally:
@@ -309,34 +351,9 @@ def run_test_ping(
         [
             Event(type=EventType.NEW_SLOT, slot=s)
             for s in bookable
-            if not has_ended(s, local.replace(tzinfo=None))
+            if not has_ended(s, now_local)
         ],
         config.rules,
-    )
-
-    # A review-mode checkout link for the first row your rules watch, full or not. A
-    # sold-out row's checkbox is disabled on the site but its value is still in the
-    # page, and go.html builds its own form - so the whole one-tap path can be checked
-    # while everything is sold out, without ticking anything or submitting anything.
-    preview_slot = next(
-        (
-            e.slot
-            for e in filter_events(
-                [Event(type=EventType.NEW_SLOT, slot=s) for s in result.slots],
-                config.rules,
-            )
-        ),
-        None,
-    )
-    base = config.notify.checkout_link_base
-    preview = (
-        checkout_link(
-            base, [preview_slot], review=True,
-            game_type=site.tabs[preview_slot.tab].gametypeid
-            if preview_slot.tab in site.tabs else 1,
-        )
-        if preview_slot
-        else None
     )
 
     payload = build_test_ping(
@@ -352,8 +369,11 @@ def run_test_ping(
         mention=mention,
         username=config.notify.username,
         avatar_url=config.notify.avatar_url,
-        checkout_setup=checkout_setup_link(base, site.checkout_url),
-        checkout_preview=preview,
+        checkout_setup=checkout_setup_link(
+            config.notify.checkout_link_base, site.api_url,
+            None if dry_run else link_key(webhook_url),
+        ),
+        auto_checkout=checkout_status,
     )
 
     log.info("mention form: %s", classify_mention(mention))
@@ -594,6 +614,8 @@ def run(args: argparse.Namespace) -> int:
         log.info("cold start: this poll seeds state and will not notify")
 
     session = None if fixture else build_session(site)
+    # Off for anything but a real run: a dry run or a replayed fixture must never order.
+    buyer = None if fixture or args.dry_run else build_buyer(config, site)
     deadline = _utcnow() + dt.timedelta(minutes=args.max_runtime)
     total = 0
 
@@ -638,10 +660,12 @@ def run(args: argparse.Namespace) -> int:
                 time.sleep(min(wait, (deadline - now).total_seconds()))
                 continue
 
+            if buyer:
+                buyer.tick(now)
             streak_before = state.failure_streak
             state, sent = poll_once(
                 config, state, site, now=now, session=session, fixture=fixture,
-                dry_run=args.dry_run, webhook_url=webhook_url, mention=mention,
+                dry_run=args.dry_run, webhook_url=webhook_url, mention=mention, buyer=buyer,
             )
             total += len(sent)
             if in_window is not None or args.ignore_window:
@@ -676,6 +700,8 @@ def run(args: argparse.Namespace) -> int:
     finally:
         if session:
             session.close()
+        if buyer:
+            buyer.account.close()
 
     log.info("finished; %d notification(s) sent", total)
     return 0
@@ -696,7 +722,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--dry-run", action="store_true",
         help="never post to Discord; state is still saved so seeding works",
     )
-    parser.add_argument("--fixture", help="parse a local HTML file instead of fetching")
+    parser.add_argument("--fixture", help="parse a saved API response instead of fetching")
     parser.add_argument(
         "--max-runtime", type=float, default=120,
         help="minutes before --loop exits (Actions jobs cap at 6h)",

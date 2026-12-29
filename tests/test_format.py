@@ -41,7 +41,6 @@ def slot(**overrides) -> Slot:
         fee=Decimal("16.00"),
         availability=Availability.LIMITED,
         spaces_left=2,
-        radio_disabled=False,
     )
     return Slot(**{**base, **overrides})
 

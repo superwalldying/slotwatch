@@ -10,24 +10,21 @@ target's name, domain, endpoint and venue labels, while the scraper itself stays
 
 from __future__ import annotations
 
+import datetime as dt
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 import yaml
 
 SITE_ENV = "SITE_PROFILE"
 DEFAULT_SITE_FILE = Path("site.yaml")
 
-# Structural tokens. Not identifying on their own - they are ordinary WordPress-ish
-# markup - and the parser cannot work without them, so they carry sane defaults.
-DEFAULT_FIELD_NAME = "f_GameID"
-DEFAULT_EMPTY_MARKER = "no open session"
-# Where the booking page's own form posts (its `<form action>`), relative to base_url.
-# Read from the public page source on 2026-12-19; override with `checkout_path` or
-# `checkout_url` in the profile if it moves.
-DEFAULT_CHECKOUT_PATH = "registration-payment/"
+DEFAULT_API_PATH = "API/portal"
+DEFAULT_LEAGUE = "VB"
+
+_WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 
 
 class SiteConfigError(RuntimeError):
@@ -36,30 +33,45 @@ class SiteConfigError(RuntimeError):
 
 @dataclass(frozen=True)
 class Tab:
+    """One venue-and-weekday slice of the listing.
+
+    The site serves every venue in one response, so a tab is a filter applied here rather
+    than a request of its own. Give a gym id, a weekday, or both.
+    """
+
     key: str
     label: str
-    buttonid: int
-    filterid: int
-    gametypeid: int = 1
+    gym_id: int | None = None
+    day: str | None = None  # "friday"
     # Optional per-tab booking page; falls back to the site-wide book_url.
     book_url: str | None = None
+
+    def claims(self, gym_id: int | None, date: dt.date | None) -> bool:
+        if self.gym_id is not None and gym_id != self.gym_id:
+            return False
+        # An unreadable date is let through, so the parser reports it as an anomaly. Turning
+        # it away here would drop the row without a word.
+        return self.day is None or date is None or _WEEKDAYS[date.weekday()] == self.day
 
 
 @dataclass(frozen=True)
 class Site:
-    ajax_url: str
-    action: str
+    api_url: str
     book_url: str
-    referer: str
     tabs: dict[str, Tab]
-    field_name: str = DEFAULT_FIELD_NAME
-    empty_marker: str = DEFAULT_EMPTY_MARKER
+    league: str = DEFAULT_LEAGUE
     user_agent: str = (
-        "slotwatch/0.1 (personal booking-slot watcher; low-frequency, 1 request per poll)"
+        "slotwatch/0.2 (personal booking-slot watcher; 1 small request per poll)"
     )
-    # The booking form's action. The bot never posts here; it is handed to the one-tap
-    # checkout page's setup link, so you need not find it yourself.
-    checkout_url: str = ""
+
+    @property
+    def games_url(self) -> str:
+        return f"{self.api_url}/public/getOpenPlayGames/{self.league}"
+
+    @property
+    def origin(self) -> str:
+        parts = urlsplit(self.api_url)
+        return f"{parts.scheme}://{parts.netloc}"
 
     def tab_display(self) -> dict[str, tuple[str, str]]:
         """tab key -> (label, booking url), for grouping alerts per venue."""
@@ -76,40 +88,40 @@ class Site:
         return self.tabs[key]
 
 
+def _tab(key: str, entry: dict) -> Tab:
+    gym_id, day = entry.get("gym_id"), entry.get("day")
+    if gym_id is None and not day:
+        # Such a tab would claim every row on the site. It is also exactly what a profile
+        # written for the old site looks like, and that must fail loudly, not mislabel.
+        raise SiteConfigError(f"tab {key!r} needs a gym_id, a day, or both")
+    if day is not None:
+        day = str(day).strip().casefold()
+        if day not in _WEEKDAYS:
+            raise SiteConfigError(f"tab {key!r} has unknown day {day!r}")
+    return Tab(
+        key=key,
+        label=str(entry.get("label", key)),
+        gym_id=int(gym_id) if gym_id is not None else None,
+        day=day,
+        book_url=str(entry["book_url"]) if entry.get("book_url") else None,
+    )
+
+
 def _build(raw: dict) -> Site:
-    missing = [k for k in ("base_url", "action", "tabs") if not raw.get(k)]
+    missing = [k for k in ("base_url", "tabs") if not raw.get(k)]
     if missing:
         raise SiteConfigError(f"site profile is missing required key(s): {missing}")
 
     base_url = str(raw["base_url"]).rstrip("/") + "/"
-    ajax_path = str(raw.get("ajax_path", "wp-admin/admin-ajax.php")).lstrip("/")
-    ajax_url = str(raw.get("ajax_url") or urljoin(base_url, ajax_path))
-    book_url = str(raw.get("book_url") or base_url)
-    checkout_path = str(raw.get("checkout_path", DEFAULT_CHECKOUT_PATH)).lstrip("/")
-    checkout_url = str(raw.get("checkout_url") or urljoin(base_url, checkout_path))
-
-    tabs: dict[str, Tab] = {}
-    for key, entry in (raw.get("tabs") or {}).items():
-        tabs[str(key)] = Tab(
-            key=str(key),
-            label=str(entry.get("label", key)),
-            buttonid=int(entry["buttonid"]),
-            filterid=int(entry["filterid"]),
-            gametypeid=int(entry.get("gametypeid", raw.get("gametypeid", 1))),
-            book_url=(str(entry["book_url"]) if entry.get("book_url") else None),
-        )
-    if not tabs:
-        raise SiteConfigError("site profile defines no tabs")
+    league = str(raw.get("league", DEFAULT_LEAGUE)).strip()
+    api_path = str(raw.get("api_path", DEFAULT_API_PATH)).strip("/")
+    tabs = {str(k): _tab(str(k), v or {}) for k, v in raw["tabs"].items()}
 
     site = Site(
-        ajax_url=ajax_url,
-        action=str(raw["action"]),
-        book_url=book_url,
-        referer=str(raw.get("referer") or book_url),
+        api_url=urljoin(base_url, api_path),
+        book_url=str(raw.get("book_url") or urljoin(base_url, f"openplay/{league}")),
         tabs=tabs,
-        field_name=str(raw.get("field_name", DEFAULT_FIELD_NAME)),
-        empty_marker=str(raw.get("empty_marker", DEFAULT_EMPTY_MARKER)).casefold(),
-        checkout_url=checkout_url,
+        league=league,
     )
     if raw.get("user_agent"):
         site = Site(**{**site.__dict__, "user_agent": str(raw["user_agent"])})

@@ -1,15 +1,12 @@
-"""The only module that talks to the watched site.
+"""Reads the public listing. checkout.py is the only other module that talks to the site.
 
-Why this posts to the AJAX endpoint rather than fetching a normal page URL: the public
-page only ever server-renders *tab 1* of a program group. Every other tab, including the
-one we care about, loads exclusively through this POST - the identical request the site's
-own front-end fires on each tab click. Probing the page's filter parameter across its
-whole range found no value that renders the wanted tab directly, so there is no
-alternative path.
+The site publishes its whole schedule as one small JSON document (about 0.6 KB gzipped),
+the same one its own pages load, so a poll is one request however many venues are watched.
+It also publishes its limit in the response headers: 100 requests a minute per client.
 
-Kept deliberately gentle: one request per poll, honest User-Agent (verified acceptable -
-no browser impersonation needed), jittered intervals, exponential backoff, and no retries
-on 4xx. Target details come from the runtime site profile (see site.py), never from here.
+Kept deliberately gentle: honest User-Agent, jittered intervals, exponential backoff, and
+no retries on 4xx other than 429. Target details come from the runtime site profile (see
+site.py), never from here.
 
 And never from here on the way *out* either. requests puts the host and path into the
 text of its own exceptions - `HTTPSConnectionPool(host='...', port=443): Read timed out`
@@ -29,11 +26,12 @@ from urllib.parse import urlsplit
 
 import requests
 
-from .site import Site, Tab
+from .site import Site
 
-DEFAULT_TIMEOUT = 20
+DEFAULT_TIMEOUT = 10
 DEFAULT_RETRIES = 3
 DEFAULT_BACKOFF = 2.0
+MAX_RETRY_AFTER = 60.0
 
 
 REDACTED = "[redacted]"
@@ -55,7 +53,7 @@ def _profile_values(site: Site) -> list[str]:
     slash in the message.
     """
     values: set[str] = set()
-    for url in (site.ajax_url, site.referer, site.book_url):
+    for url in (site.games_url, site.api_url, site.book_url):
         if not url:
             continue
         parts = urlsplit(url)
@@ -74,24 +72,36 @@ def redact(text: str, site: Site | None = None) -> str:
 
 
 class FetchError(RuntimeError):
-    """Network or HTTP failure that survived all retries."""
+    """Network, HTTP or API failure that survived all retries."""
 
 
 def build_session(site: Site) -> requests.Session:
     session = requests.Session()
-    session.headers.update(
-        {
-            "User-Agent": site.user_agent,
-            "X-Requested-With": "XMLHttpRequest",
-            "Referer": site.referer,
-            "Accept": "text/html, */*; q=0.01",
-        }
-    )
+    session.headers.update({"User-Agent": site.user_agent, "Accept": "application/json"})
     return session
 
 
-def fetch_tab(
-    tab: Tab,
+def _retry_after(response: requests.Response) -> float:
+    try:
+        return min(max(float(response.headers.get("Retry-After", 0)), 0.0), MAX_RETRY_AFTER)
+    except ValueError:
+        return 0.0
+
+
+def _payload(response: requests.Response) -> dict | None:
+    """The body, if it is the API saying Success; None for anything else.
+
+    The API reports its own errors with HTTP 200, and a maintenance page is HTML with
+    whatever status its server fancies, so the status code alone proves nothing.
+    """
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    return body if isinstance(body, dict) and body.get("status") == "Success" else None
+
+
+def fetch_games(
     site: Site,
     *,
     session: requests.Session | None = None,
@@ -99,42 +109,38 @@ def fetch_tab(
     retries: int = DEFAULT_RETRIES,
     backoff: float = DEFAULT_BACKOFF,
     sleep: Callable[[float], None] = time.sleep,
-) -> str:
-    """Return the raw HTML fragment for one tab, retrying transient failures."""
+) -> dict:
+    """Return the decoded listing for every venue, retrying transient failures."""
     owned = session is None
     session = session or build_session(site)
-    payload = {
-        "action": site.action,
-        "buttonid": str(tab.buttonid),
-        "gametypeid": str(tab.gametypeid),
-        "filterid": str(tab.filterid),
-    }
 
-    last_error: Exception | None = None
+    last_error = ""
     try:
         for attempt in range(1, retries + 1):
+            wait = 0.0
             try:
-                response = session.post(site.ajax_url, data=payload, timeout=timeout)
+                response = session.get(site.games_url, timeout=timeout)
             except requests.RequestException as exc:
-                last_error = exc
+                last_error = redact(str(exc), site)
             else:
-                if response.status_code == 200:
-                    return response.text
-                # 4xx means we're asking wrongly; retrying won't help.
-                if 400 <= response.status_code < 500 and response.status_code != 429:
-                    raise FetchError(
-                        f"{tab.key}: HTTP {response.status_code} (not retried)"
-                    )
-                last_error = FetchError(f"{tab.key}: HTTP {response.status_code}")
+                code = response.status_code
+                if code == 200:
+                    payload = _payload(response)
+                    if payload is not None:
+                        return payload
+                    last_error = "HTTP 200, but not a successful API response"
+                elif 400 <= code < 500 and code != 429:
+                    # We're asking wrongly; retrying won't help.
+                    raise FetchError(f"listing: HTTP {code} (not retried)")
+                else:
+                    last_error = f"HTTP {code}"
+                    wait = _retry_after(response) if code == 429 else 0.0
 
             if attempt < retries:
                 # Jitter keeps repeated failures from hammering in lockstep.
-                sleep(backoff * (2 ** (attempt - 1)) * random.uniform(0.5, 1.5))
+                sleep(max(wait, backoff * (2 ** (attempt - 1)) * random.uniform(0.5, 1.5)))
 
-        raise FetchError(
-            f"{tab.key}: giving up after {retries} attempts "
-            f"({redact(str(last_error), site)})"
-        )
+        raise FetchError(f"listing: giving up after {retries} attempts ({last_error})")
     finally:
         if owned:
             session.close()

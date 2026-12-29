@@ -2,7 +2,7 @@ name: Poll booking slots
 
 # Cron only *offers* these jobs; it does not set the polling cadence, and it cannot be
 # trusted to set the start time either. Each job paces itself internally (--loop), which
-# is what turns unreliable scheduling into a reliable 3-minute cadence.
+# is what turns unreliable scheduling into a reliable cadence.
 #
 # How late is "late"? Measured over ten consecutive real starts on this repo, GitHub's
 # scheduled-event dispatcher ran 3h14m to 5h06m behind cron, never once under three
@@ -27,14 +27,14 @@ name: Poll booking slots
 # That is free only because Actions minutes are unlimited on public repositories, and it
 # is a more conspicuous use of them than the ~7-11h/day it replaced - GitHub's terms ask
 # that Actions be used for work related to the repository's software. To pull back, drop
-# `drop_watch_minutes` from rules.yaml; the jobs then exit outside the windows again. On a
+# `drop_watch_seconds` from rules.yaml; the jobs then exit outside the windows again. On a
 # private repo, drop --loop for a short "*/5" cron (~960 min/month) and accept the latency.
 
 on:
   schedule:
     # Hourly, around the clock, every day - a backstop only. The real cadence comes from
     # the Cloudflare Worker in trigger/, which dispatches on the same hourly pattern.
-    # Around the clock because rules.yaml's `drop_watch_minutes` gives the poller work at
+    # Around the clock because rules.yaml's `drop_watch_seconds` gives the poller work at
     # every hour since 2026-12-19: a slow watch for batch drops outside the windows. When
     # to poll, and how fast, is enforced in Python via zoneinfo - see config.interval_at.
     #
@@ -91,6 +91,9 @@ jobs:
           SITE_PROFILE: ${{ secrets.SITE_PROFILE }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           DISCORD_MENTION: ${{ secrets.DISCORD_MENTION }}
+          # Your login on the booking site, for auto-checkout. Read when the job starts,
+          # so cancel the running job after replacing it. Empty is fine: alerts only.
+          SITE_SESSION: ${{ secrets.SITE_SESSION }}
         run: |
           # 330 min, against a 7h window: two jobs chained cover the day with slack, and
           # a job that arrives before the window opens can wait it out rather than

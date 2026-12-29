@@ -4,13 +4,11 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "slotwatch"
-version = "0.1.0"
+version = "0.2.0"
 description = "Discord alerts when watched booking slots become available"
 requires-python = ">=3.12"
 dependencies = [
     "requests>=2.31",
-    "beautifulsoup4>=4.12",
-    "lxml>=5.0",
     "PyYAML>=6.0",
     # Windows ships no IANA tz database, so zoneinfo("America/New_York") fails without
     # this. Pinned as a hard dependency to keep dev and the Linux runner identical.

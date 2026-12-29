@@ -20,7 +20,6 @@ import pytest
 
 from slotwatch.diff import diff
 from slotwatch.models import Availability, EventType, ParseResult, WatchRule
-from slotwatch.parse import parse_table
 from slotwatch.rules import filter_events
 from slotwatch.state import (
     RELEASE_WINDOW,
@@ -32,7 +31,7 @@ from slotwatch.state import (
     save,
 )
 
-from .conftest import CAPTURE_DAY, TARGET_GAME_ID
+from .conftest import TARGET_GAME_ID, parse
 
 T0 = dt.datetime(2026, 7, 26, 19, 30, tzinfo=dt.UTC)  # 15:30 EDT - the batch is listed
 T1 = T0 + dt.timedelta(minutes=30)  # 16:00 - it opens
@@ -51,12 +50,12 @@ NARROW = WatchRule(
 
 @pytest.fixture
 def live(load):
-    return parse_table(load("primary_live.html"), today=CAPTURE_DAY, tab="primary")
+    return parse(load("primary_live.json"), tab="primary")
 
 
 @pytest.fixture
 def reopened(load):
-    return parse_table(load("primary_reopened.html"), today=CAPTURE_DAY, tab="primary")
+    return parse(load("primary_reopened.json"), tab="primary")
 
 
 @pytest.fixture
@@ -70,13 +69,11 @@ def with_new_row(result: ParseResult, availability: Availability, *, game_id="99
     row = dataclasses.replace(
         template,
         game_id=game_id,
-        form_value=f"{game_id}#24#16.0",
         date_raw="Sun 08/30",
         date=dt.date(2026, 8, 30),
         level="Intermediate - Court 1",
         availability=availability,
         spaces_left=0 if availability is Availability.SOLD_OUT else None,
-        radio_disabled=not availability.is_bookable,
     )
     return ParseResult(slots=result.slots + (row,))
 

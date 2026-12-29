@@ -1,8 +1,8 @@
-"""One-tap checkout links, and what the alerts say about drops and lifetimes.
+"""Checkout links, the page behind them, and what the alerts say about drops and lifetimes.
 
-The links point at docs/go.html, which posts the booking site's own form from your
-browser. What is pinned here is what the *bot* puts in them - the rows' checkbox values
-and nothing else - and that the page itself stays generic.
+An alert's link opens the booking site itself with the rows in the fragment; the userscript
+that docs/go.html hands out does the ordering. What is pinned here is what the *bot* puts in
+the links, and that the page stays generic. The orders the bot places are in test_autobuy.py.
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ import dataclasses
 import datetime as dt
 import re
 from pathlib import Path
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import responses
@@ -20,56 +20,45 @@ from slotwatch.config import load_config
 from slotwatch.format import (
     CHECKOUT_MAX_ROWS,
     build_day_end,
+    build_order_payload,
     build_payload,
     checkout_groups,
     checkout_link,
     checkout_setup_link,
     describe_duration,
+    link_key,
+    pay_link,
 )
 from slotwatch.main import day_tick, poll_once, run_test_ping
-from slotwatch.models import Availability, Event, EventType
-from slotwatch.parse import parse_table
+from slotwatch.models import Availability, Event, EventType, Order, OrderStatus
 from slotwatch.state import State, open_day
 
-from .conftest import CAPTURE_DAY, FIXTURES, SITE, TARGET_GAME_ID
+from .conftest import FIXTURES, SITE, TARGET_GAME_ID, parse
 
-BASE = "https://example.github.io/slotwatch/go.html"
+GO = "https://example.github.io/slotwatch/go.html"
+BOOK = "https://booking.invalid/openplay/VB"
 WEBHOOK = "https://discord.com/api/webhooks/x/y"
+KEY = link_key(WEBHOOK)
 NOW = dt.datetime(2026, 7, 26, 17, 0, tzinfo=dt.UTC)
 GO_PAGE = Path(__file__).resolve().parents[1] / "docs" / "go.html"
 
 
 @pytest.fixture
 def live(load):
-    return parse_table(load("primary_live.html"), today=CAPTURE_DAY, tab="primary")
+    return parse(load("primary_live.json"), tab="primary")
 
 
 @pytest.fixture
 def reopened(load):
-    return parse_table(load("primary_reopened.html"), today=CAPTURE_DAY, tab="primary")
+    return parse(load("primary_reopened.json"), tab="primary")
 
 
-def values_in(link: str) -> list[str]:
-    fragment = parse_qs(urlsplit(link).fragment)
-    return fragment["g"][0].split(",")
+def ids_in(link: str) -> list[str]:
+    return parse_qs(urlsplit(link).fragment)["slotwatch"][0].split(",")
 
 
-# --------------------------------------------------------------------------
-# The parser keeps what the form posts
-# --------------------------------------------------------------------------
-
-
-def test_every_row_keeps_its_full_checkbox_value(live):
-    assert all(re.fullmatch(r"\d+#\d+#\d+\.\d+", s.form_value) for s in live.slots)
-    assert all(s.form_value.split("#")[0] == s.game_id for s in live.slots)
-
-
-def test_a_sold_out_row_still_has_its_value(live):
-    """The checkbox is disabled on the site, but its value is in the page - which is
-    what lets the preview link be tested while everything is sold out."""
-    full = [s for s in live.slots if s.availability is Availability.SOLD_OUT]
-
-    assert full and all(s.radio_disabled and s.form_value for s in full)
+def ids_of(slots) -> list[str]:
+    return [s.game_id for s in slots]
 
 
 # --------------------------------------------------------------------------
@@ -77,53 +66,72 @@ def test_a_sold_out_row_still_has_its_value(live):
 # --------------------------------------------------------------------------
 
 
-def test_no_base_means_no_link(live):
-    assert checkout_link(None, live.slots[:1]) is None
-    assert checkout_link("", live.slots[:1]) is None
+def test_no_page_or_no_key_means_no_link(live):
+    assert checkout_link("", live.slots[:1], KEY) is None
+    assert checkout_link(BOOK, live.slots[:1], None) is None
 
 
-def test_a_link_carries_the_rows_values_and_game_type(live):
-    link = checkout_link(BASE, live.slots[:2], game_type=1)
+def test_a_link_opens_the_booking_site_with_the_rows_and_the_key(live):
+    link = checkout_link(BOOK, live.slots[:2], KEY)
 
-    assert link.startswith(BASE + "#")
-    assert values_in(link) == [s.form_value for s in live.slots[:2]]
-    assert parse_qs(urlsplit(link).fragment)["t"] == ["1"]
-    assert "review" not in link
-
-
-def test_a_link_never_carries_more_rows_than_the_form_accepts(live):
-    link = checkout_link(BASE, live.slots[:7])
-
-    assert len(values_in(link)) == CHECKOUT_MAX_ROWS
+    assert link.startswith(BOOK + "#")
+    assert ids_in(link) == ids_of(live.slots[:2])
+    assert parse_qs(urlsplit(link).fragment)["k"] == [KEY]
 
 
-def test_malformed_values_are_left_out(live):
-    broken = dataclasses.replace(live.slots[0], form_value="16193")
-
-    assert checkout_link(BASE, [broken]) is None
-    assert values_in(checkout_link(BASE, [broken, live.slots[1]])) == [live.slots[1].form_value]
+def test_a_link_never_carries_more_rows_than_one_order_takes(live):
+    assert len(ids_in(checkout_link(BOOK, live.slots[:7], KEY))) == CHECKOUT_MAX_ROWS
 
 
-def test_the_hash_in_each_value_is_encoded(live):
-    """A raw '#' inside a fragment is not valid in a URL and Discord may cut the link."""
-    link = checkout_link(BASE, live.slots[:1])
+def test_unusable_ids_are_left_out(live):
+    broken = dataclasses.replace(live.slots[0], game_id="16193&k=x")
 
-    assert urlsplit(link).fragment.count("#") == 0
-    assert "%23" in link
-
-
-def test_review_links_say_so(live):
-    assert checkout_link(BASE, live.slots[:1], review=True).endswith("&review=1")
+    assert checkout_link(BOOK, [broken], KEY) is None
+    assert ids_in(checkout_link(BOOK, [broken, live.slots[1]], KEY)) == [live.slots[1].game_id]
 
 
-def test_the_setup_link_carries_the_address_and_nothing_else():
-    link = checkout_setup_link(BASE, "https://booking.invalid/registration-payment/")
+def test_the_key_is_stable_and_does_not_reveal_the_webhook():
+    assert link_key(WEBHOOK) == KEY
+    assert re.fullmatch(r"[0-9a-f]{16}", KEY)
+    assert link_key(WEBHOOK + "z") != KEY
+    assert link_key("") is None and link_key(None) is None
 
-    fragment = parse_qs(urlsplit(link).fragment)
-    assert list(fragment) == ["setup"]
-    assert unquote(fragment["setup"][0]) == "https://booking.invalid/registration-payment/"
-    assert checkout_setup_link(BASE, "") is None
-    assert checkout_setup_link(None, "https://x.invalid/") is None
+
+def test_the_setup_link_carries_the_address_and_the_key():
+    fragment = parse_qs(urlsplit(checkout_setup_link(GO, SITE.api_url, KEY)).fragment)
+
+    assert fragment == {"setup": [SITE.api_url], "k": [KEY]}
+    assert checkout_setup_link(GO, "", KEY) is None
+    assert checkout_setup_link(None, SITE.api_url, KEY) is None
+    assert checkout_setup_link(GO, SITE.api_url, None) is None
+
+
+def test_a_payment_link_carries_the_token_untouched():
+    assert pay_link(GO, "aB+/9_-.=") == f"{GO}#pay=aB+/9_-.="
+
+
+@pytest.mark.parametrize("token", ["", "a b", "a)b", "a&b", "x" * 3001])
+def test_a_token_that_would_break_the_link_makes_none(token):
+    assert pay_link(GO, token) is None
+
+
+@pytest.mark.parametrize("base, token", [(None, "tok"), (GO, "bad token")])
+def test_a_held_spot_without_a_payment_link_still_says_what_to_do(live, base, token):
+    payload = build_order_payload(
+        Order(OrderStatus.HELD, live.slots[:1], token),
+        origin="https://booking.invalid", checkout_base=base,
+    )
+
+    assert "https://booking.invalid) and check out there" in payload["embeds"][0]["description"]
+
+
+def test_an_unconfirmed_order_says_to_look_before_buying_again(live):
+    payload = build_order_payload(
+        Order(OrderStatus.UNSURE, live.slots[:1]), origin="https://booking.invalid"
+    )
+
+    assert "never confirmed" in payload["content"]
+    assert "/profile/reservations) before you buy it by hand" in payload["embeds"][0]["description"]
 
 
 # --------------------------------------------------------------------------
@@ -139,24 +147,23 @@ def test_an_opening_alert_carries_a_checkout_link(reopened):
     event = Event(type=EventType.REOPENED, slot=slot_of(reopened, TARGET_GAME_ID),
                   previous=Availability.SOLD_OUT)
 
-    description = build_payload([event], checkout_base=BASE)["embeds"][0]["description"]
+    description = build_payload([event], book_url=BOOK, checkout_key=KEY)["embeds"][0]["description"]
 
-    assert "[⚡ Checkout](" in description
-    assert "%23" in description
+    assert f"[⚡ Checkout]({BOOK}#slotwatch={TARGET_GAME_ID}&k={KEY})" in description
 
 
-def test_no_base_no_link(reopened):
+def test_no_key_no_link(reopened):
     event = Event(type=EventType.REOPENED, slot=slot_of(reopened, TARGET_GAME_ID),
                   previous=Availability.SOLD_OUT)
 
-    assert "Checkout" not in build_payload([event])["embeds"][0]["description"]
+    assert "Checkout" not in build_payload([event], book_url=BOOK)["embeds"][0]["description"]
 
 
 def test_several_openings_get_one_combined_link(reopened):
     open_rows = [s for s in reopened.slots if s.availability.is_bookable][:3]
     events = [Event(type=EventType.NEW_SLOT, slot=s) for s in open_rows]
 
-    description = build_payload(events, checkout_base=BASE)["embeds"][0]["description"]
+    description = build_payload(events, book_url=BOOK, checkout_key=KEY)["embeds"][0]["description"]
 
     assert "Check out all 3 in one tap" in description
 
@@ -165,7 +172,7 @@ def test_a_listing_alert_says_not_open_yet_and_offers_no_checkout(live):
     full = [s for s in live.slots if s.availability is Availability.SOLD_OUT][:2]
     events = [Event(type=EventType.LISTED, slot=s) for s in full]
 
-    payload = build_payload(events, checkout_base=BASE, mention="<@12345>")
+    payload = build_payload(events, book_url=BOOK, checkout_key=KEY, mention="<@12345>")
     embed = payload["embeds"][0]
 
     assert embed["title"].startswith("🗓️ New dates listed, not open yet")
@@ -187,61 +194,63 @@ def test_poll_once_puts_the_link_on_a_real_reopening(tmp_path):
     path.write_text(
         "poll:\n  tabs: [primary]\n"
         "notify:\n  webhook_url_env: TEST_WEBHOOK\n"
-        f"  checkout_link_base: {BASE}\n"
+        f"  checkout_link_base: {GO}\n"
         "rules:\n"
         "  - name: target\n    level: Intermediate - Court 1\n"
         "    time: 4:00 pm - 7:30 pm\n    triggers: [reopened]\n",
         encoding="utf-8",
     )
     config = load_config(path)
-    live_html = (FIXTURES / "primary_live.html").read_text(encoding="utf-8", errors="replace")
-    reopened_html = (FIXTURES / "primary_reopened.html").read_text(
-        encoding="utf-8", errors="replace"
-    )
-    state, _ = poll_once(config, State(), SITE, now=NOW, fixture=live_html, dry_run=True)
+    live = (FIXTURES / "primary_live.json").read_text(encoding="utf-8")
+    reopened = (FIXTURES / "primary_reopened.json").read_text(encoding="utf-8")
+    state, _ = poll_once(config, State(), SITE, now=NOW, fixture=live, dry_run=True)
 
     with responses.RequestsMock() as mock:
         mock.add(responses.POST, WEBHOOK, status=204)
-        _, sent = poll_once(config, state, SITE, now=NOW, fixture=reopened_html,
+        _, sent = poll_once(config, state, SITE, now=NOW, fixture=reopened,
                             webhook_url=WEBHOOK)
         body = mock.calls[0].request.body.decode()
 
     assert [e.slot.game_id for e in sent] == [TARGET_GAME_ID]
-    assert BASE in body
-    assert f"{TARGET_GAME_ID}%2324" in body
+    assert f"{BOOK}#slotwatch={TARGET_GAME_ID}&k={KEY}" in body
 
 
-# --------------------------------------------------------------------------
-# The deploy check hands over setup and a preview
-# --------------------------------------------------------------------------
-
-
-def test_the_deploy_check_offers_setup_and_a_preview_while_everything_is_full(tmp_path):
+def test_a_dry_run_keeps_the_key_out_of_the_log(tmp_path, caplog):
+    """Dry runs log what they would post, and Actions logs are public."""
     path = tmp_path / "rules.yaml"
     path.write_text(
-        "poll:\n  tabs: [primary]\n"
-        "notify:\n  webhook_url_env: TEST_WEBHOOK\n"
-        f"  checkout_link_base: {BASE}\n"
-        "rules:\n"
-        "  - name: target\n    level: Intermediate - Court 1\n"
-        "    time: 4:00 pm - 7:30 pm\n",
-        encoding="utf-8",
+        f"notify:\n  checkout_link_base: {GO}\nrules:\n  - name: any\n", encoding="utf-8"
     )
-    site = dataclasses.replace(SITE, checkout_url="https://booking.invalid/registration-payment/")
-    live_html = (FIXTURES / "primary_live.html").read_text(encoding="utf-8", errors="replace")
+    caplog.set_level("INFO")
+    config = load_config(path)
+    reopened = (FIXTURES / "primary_reopened.json").read_text(encoding="utf-8")
+
+    poll_once(config, State(seeded=True, slots={TARGET_GAME_ID: "sold_out"}), SITE, now=NOW,
+              fixture=reopened, dry_run=True, webhook_url=WEBHOOK)
+    run_test_ping(config, SITE, webhook_url=WEBHOOK, mention=None, dry_run=True,
+                  fixture=reopened)
+
+    assert "would post" in caplog.text
+    assert KEY not in caplog.text
+
+
+# --------------------------------------------------------------------------
+# The deploy check hands over the setup link
+# --------------------------------------------------------------------------
+
+
+def test_the_deploy_check_offers_setup_and_reports_auto_checkout(tmp_path):
+    path = tmp_path / "rules.yaml"
+    path.write_text(f"notify:\n  checkout_link_base: {GO}\nrules: []\n", encoding="utf-8")
 
     with responses.RequestsMock() as mock:
         mock.add(responses.POST, WEBHOOK, status=204)
-        run_test_ping(load_config(path), site, webhook_url=WEBHOOK, mention=None,
-                      dry_run=False, fixture=live_html)
+        run_test_ping(load_config(path), SITE, webhook_url=WEBHOOK, mention=None, dry_run=False,
+                      fixture=(FIXTURES / "primary_live.json").read_text(encoding="utf-8"))
         body = mock.calls[0].request.body.decode()
 
-    assert "set up this browser" in body
-    assert "preview a filled form" in body
-    assert "review=1" in body
-    # The first watched row in the capture, Sun 07/26, is sold out - and is still the
-    # one previewed, because its value is in the page even though its box is disabled.
-    assert "g=16196%2324%2316.0&t=1&review=1" in body
+    assert f"[set up this browser]({checkout_setup_link(GO, SITE.api_url, KEY)})" in body
+    assert "Auto-checkout: off." in body
 
 
 # --------------------------------------------------------------------------
@@ -313,40 +322,37 @@ def test_day_tick_reports_only_the_openings_that_filled_that_day(tmp_path):
 
 
 # --------------------------------------------------------------------------
-# docs/go.html stays generic and agrees with the bot
+# docs/go.html stays generic, and agrees with the bot
 # --------------------------------------------------------------------------
+
+# How the page and its userscript behave was checked in a real browser against a stand-in
+# site on 2026-12-28. These pin the parts a later edit could quietly undo.
 
 
 def test_the_checkout_page_names_no_site():
-    """The repo is public precisely so it never names the target. The page learns where
-    to post from setup in your own browser, never from this file."""
+    """The repo is public precisely so it never names the target. The one address here is
+    the card processor's, which half the web uses."""
     text = GO_PAGE.read_text(encoding="utf-8")
 
-    assert re.findall(r"https?://[A-Za-z0-9-]+\.[A-Za-z0-9.-]+", text) == []
+    assert set(re.findall(r"https?://[A-Za-z0-9.-]+", text)) == {"https://accept.authorize.net"}
 
 
-def test_the_checkout_page_posts_the_sites_own_field_names():
+def test_forms_only_ever_post_to_the_card_processor():
+    """A link supplies a token, never an address, so neither page can be made a relay."""
     text = GO_PAGE.read_text(encoding="utf-8")
 
-    for name in ("f_GameTypeID", "All_GameID", "f_GameID", "f_first_name",
-                 "f_last_name", "f_email", "f_cemail", "I_agree"):
-        assert f'"{name}"' in text, name
+    assert set(re.findall(r"form\.action = (.+);", text)) == {"PAY_URL"}
+    assert set(re.findall(r"PAY_URL = (.+);", text)) == {
+        '"https://accept.authorize.net/payment/payment"'
+    }
 
 
-def test_the_checkout_page_and_the_bot_agree_on_limits_and_shapes():
+def test_the_userscript_agrees_with_the_bot():
     text = GO_PAGE.read_text(encoding="utf-8")
 
-    assert f"const MAX_ROWS = {CHECKOUT_MAX_ROWS};" in text
-    assert r"const VALUE_RE = /^\d+#\d+#\d+(\.\d+)?$/;" in text
-
-
-def test_the_checkout_page_never_takes_its_target_from_a_checkout_link():
-    """Only setup sets the address. A link that could also say where to post would make
-    the page a relay for submitting forms to any site."""
-    text = GO_PAGE.read_text(encoding="utf-8")
-
-    assert "form.action = setup.target;" in text
-    assert re.search(r"form\.action\s*=", text.replace("form.action = setup.target;", "")) is None
+    assert f"ids.length > {CHECKOUT_MAX_ROWS}" in text
+    assert 'link.get("slotwatch")' in text and 'link.get("k") !== KEY' in text
+    assert "cartGameIDs: rows, shouldUseWallet: true" in text
 
 
 # --------------------------------------------------------------------------
@@ -361,14 +367,14 @@ def test_a_drop_on_two_tabs_at_once_stays_inside_discords_total_limit(load):
     as the batch stayed listed."""
     from slotwatch.format import TOTAL_LIMIT, payload_size
 
-    rows = parse_table(load("archived_110_rows.html"), today=CAPTURE_DAY, tab="primary").slots
+    rows = parse(load("archived_110_rows.json"), tab="primary").slots
     events = [Event(type=EventType.LISTED, slot=s) for s in rows[:60]] + [
         Event(type=EventType.NEW_SLOT, slot=dataclasses.replace(s, tab="beacon"))
         for s in rows[60:]
     ]
 
     payload = build_payload(
-        events, mention="<@12345>", checkout_base=BASE,
+        events, mention="<@12345>", checkout_key=KEY,
         tab_display={"primary": ("Sunday sessions", "https://booking.invalid/a"),
                      "beacon": ("Beacon", "https://booking.invalid/b")},
     )
@@ -390,48 +396,46 @@ def test_a_drop_on_two_tabs_at_once_stays_inside_discords_total_limit(load):
 @pytest.fixture
 def many(load):
     """110 real rows with real values, opened, to stand in for a big drop."""
-    rows = parse_table(load("archived_110_rows.html"), today=CAPTURE_DAY, tab="primary").slots
+    rows = parse(load("archived_110_rows.json"), tab="primary").slots
     return [dataclasses.replace(s, availability=Availability.OPEN) for s in rows]
 
 
 def links_in(description: str) -> list[str]:
-    return re.findall(r"\]\((https://example\.github\.io/[^)]+)\)", description)
+    return re.findall(r"\]\((https://booking\.invalid/[^)]+#slotwatch=[^)]+)\)", description)
 
 
 def test_rows_split_into_groups_of_four_in_order(many):
-    groups = checkout_groups(BASE, many[:9])
+    groups = checkout_groups(BOOK, many[:9], KEY)
 
     assert [len(rows) for rows, _ in groups] == [4, 4, 1]
-    assert [v for _, link in groups for v in values_in(link)] == [
-        s.form_value for s in many[:9]
-    ]
+    assert [v for _, link in groups for v in ids_in(link)] == ids_of(many[:9])
 
 
 def test_a_malformed_row_is_dropped_before_grouping(many):
     """Otherwise it would hold a place in a group and push a good row into a fifth."""
-    rows = [dataclasses.replace(many[0], form_value="16193")] + many[1:5]
+    rows = [dataclasses.replace(many[0], game_id="?")] + many[1:5]
 
-    groups = checkout_groups(BASE, rows)
+    groups = checkout_groups(BOOK, rows, KEY)
 
     assert [len(r) for r, _ in groups] == [4]
-    assert values_in(groups[0][1]) == [s.form_value for s in many[1:5]]
+    assert ids_in(groups[0][1]) == ids_of(many[1:5])
 
 
-def test_no_base_no_groups(many):
-    assert checkout_groups(None, many[:5]) == []
+def test_no_key_no_groups(many):
+    assert checkout_groups(BOOK, many[:5], None) == []
 
 
 def test_an_eight_row_drop_gets_two_links_covering_every_row(many):
     events = [Event(type=EventType.NEW_SLOT, slot=s) for s in many[:8]]
 
-    description = build_payload(events, checkout_base=BASE)["embeds"][0]["description"]
+    description = build_payload(events, book_url=BOOK, checkout_key=KEY)["embeds"][0]["description"]
 
     assert "Check out all 8 in 2 taps" in description
     assert "each tap is its own payment" in description
-    group_links = [link for link in links_in(description) if len(values_in(link)) > 1]
-    assert [values_in(link) for link in group_links] == [
-        [s.form_value for s in many[0:4]],
-        [s.form_value for s in many[4:8]],
+    group_links = [link for link in links_in(description) if len(ids_in(link)) > 1]
+    assert [ids_in(link) for link in group_links] == [
+        ids_of(many[0:4]),
+        ids_of(many[4:8]),
     ]
     first, last = many[0].date_raw, many[3].date_raw
     span = first if first == last else f"{first} – {last}"
@@ -441,7 +445,7 @@ def test_an_eight_row_drop_gets_two_links_covering_every_row(many):
 def test_a_lone_row_left_over_says_so(many):
     events = [Event(type=EventType.NEW_SLOT, slot=s) for s in many[:5]]
 
-    description = build_payload(events, checkout_base=BASE)["embeds"][0]["description"]
+    description = build_payload(events, book_url=BOOK, checkout_key=KEY)["embeds"][0]["description"]
 
     assert "Check out all 5 in 2 taps" in description
     assert "· 1 row]" in description
@@ -450,7 +454,7 @@ def test_a_lone_row_left_over_says_so(many):
 def test_up_to_four_rows_keep_a_single_link(many):
     events = [Event(type=EventType.NEW_SLOT, slot=s) for s in many[:4]]
 
-    description = build_payload(events, checkout_base=BASE)["embeds"][0]["description"]
+    description = build_payload(events, book_url=BOOK, checkout_key=KEY)["embeds"][0]["description"]
 
     assert "Check out all 4 in one tap" in description
     assert "taps" not in description
@@ -461,10 +465,10 @@ def test_the_group_links_survive_when_the_row_list_is_cut(many):
     rows that were trimmed, so they are charged first and always shown."""
     events = [Event(type=EventType.NEW_SLOT, slot=s) for s in many[:20]]
 
-    description = build_payload(events, checkout_base=BASE)["embeds"][0]["description"]
+    description = build_payload(events, book_url=BOOK, checkout_key=KEY)["embeds"][0]["description"]
 
     assert "more_" in description  # the row list really was cut
     assert "Check out all 20 in 5 taps" in description
-    covered = [v for link in links_in(description) if len(values_in(link)) > 1
-               for v in values_in(link)]
-    assert covered == [s.form_value for s in many[:20]]
+    covered = [v for link in links_in(description) if len(ids_in(link)) > 1
+               for v in ids_in(link)]
+    assert covered == ids_of(many[:20])

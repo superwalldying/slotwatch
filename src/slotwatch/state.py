@@ -32,6 +32,9 @@ RELEASE_WINDOW = dt.timedelta(hours=48)
 LIFETIME_RETENTION = dt.timedelta(days=60)
 LIFETIME_CAP = 500
 
+# Longer than any date stays listed, so a slot is never auto-checked-out twice.
+CHECKOUT_RETENTION = dt.timedelta(days=180)
+
 
 @dataclass(frozen=True)
 class DayState:
@@ -73,6 +76,9 @@ class State:
     # full again. The answer to "how fast do spots go" - which decides whether polling
     # faster or booking automatically is worth anything.
     lifetimes: list[dict] = field(default_factory=list)
+    # game_id -> ISO ts of the auto-checkout that ordered it. The time and nothing more:
+    # this file is committed to a public repo, so what was paid and how it went stay out.
+    checkouts: dict[str, str] = field(default_factory=dict)
 
     @property
     def is_cold(self) -> bool:
@@ -188,6 +194,25 @@ def mark_notified(state: State, events: list[Event], *, now: dt.datetime) -> Sta
     return replace(state, notified=pruned)
 
 
+def mark_checkout(state: State, game_ids: list[str], *, now: dt.datetime) -> State:
+    cutoff = now - CHECKOUT_RETENTION
+    kept = {
+        key: ts for key, ts in state.checkouts.items()
+        if (at := _parse_ts(ts)) is None or at >= cutoff
+    }
+    return replace(state, checkouts={**kept, **{g: now.isoformat() for g in game_ids}})
+
+
+def recent_checkouts(
+    state: State, *, now: dt.datetime, within: dt.timedelta = dt.timedelta(hours=24)
+) -> int:
+    """How many rows were ordered lately. An unreadable time counts as recent."""
+    return sum(
+        1 for ts in state.checkouts.values()
+        if (at := _parse_ts(ts)) is None or now - at < within
+    )
+
+
 def open_day(state: State, date: str) -> State:
     """Begin tracking a local day. Called once the start-of-day ping is delivered."""
     return replace(state, day=DayState(date=date, started=True))
@@ -247,6 +272,11 @@ def merge(mine: State, theirs: State) -> State:
     for key, ts in mine.listed.items():
         listed[key] = _earlier(listed.get(key), ts)
 
+    # Unioned, because a lost marker could order the same slot a second time.
+    checkouts = dict(theirs.checkouts)
+    for key, ts in mine.checkouts.items():
+        checkouts[key] = _later(checkouts.get(key), ts)
+
     lifetimes = _merge_lifetimes(mine.lifetimes, theirs.lifetimes)
     # `mine` has the newer view of what is open, but an opening only the other run saw
     # is kept - unless a finished lifetime from either side has already closed it.
@@ -267,6 +297,7 @@ def merge(mine: State, theirs: State) -> State:
         listed=listed,
         openings=openings,
         lifetimes=lifetimes,
+        checkouts=checkouts,
     )
 
 
@@ -354,6 +385,7 @@ def load(path: str | Path) -> State:
             if isinstance(value, dict)
         },
         lifetimes=[entry for entry in (raw.get("lifetimes") or []) if isinstance(entry, dict)],
+        checkouts={str(k): str(v) for k, v in (raw.get("checkouts") or {}).items()},
     )
 
 

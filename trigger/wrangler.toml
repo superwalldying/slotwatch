@@ -14,7 +14,7 @@ workers_dev = false
 
 [triggers]
 # Hourly at :55 past, around the clock, every day. Since 2026-12-19 rules.yaml sets
-# `drop_watch_minutes`, so the poller has work at every hour - a slow watch for batch
+# `drop_watch_seconds`, so the poller has work at every hour - a slow watch for batch
 # drops outside the windows, the fast cadence inside them - and needs a job running at
 # every hour too. With 330-minute jobs and `concurrency: poll` keeping one queued, an
 # hourly dispatch means the handover always has a run pending to take over.
@@ -26,7 +26,7 @@ workers_dev = false
 # config.interval_at plus the drop watch, in Python, with real zoneinfo rules.
 #
 # Over-firing is free: `concurrency: poll` keeps one run going and one pending, and each
-# newer dispatch simply replaces the pending one. (With `drop_watch_minutes` removed, a
+# newer dispatch simply replaces the pending one. (With `drop_watch_seconds` removed, a
 # dispatch with no window left in its budget logs "no polling window opens before this
 # job ends" and exits - measured at 19 seconds, run 33278912176.) That is why this is a
 # dumb hourly schedule rather than precisely-placed dispatches - there is nothing to gain

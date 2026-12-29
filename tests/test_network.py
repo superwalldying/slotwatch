@@ -13,15 +13,14 @@ import responses
 
 from urllib.parse import urlsplit
 
-from slotwatch.fetch import FetchError, fetch_tab
+from slotwatch.fetch import FetchError, fetch_games
 from slotwatch.fetch import redact as redact_fetch_error
 from slotwatch.notify import NotifyError, redact, send
+from slotwatch.site import SiteConfigError, load_site
 
 from .conftest import SITE
 
 WEBHOOK = "https://discord.com/api/webhooks/123456/super-secret-token"
-
-PRIMARY = SITE.tabs["primary"]
 
 
 def no_sleep(_seconds: float) -> None:
@@ -33,65 +32,66 @@ def no_sleep(_seconds: float) -> None:
 # --------------------------------------------------------------------------
 
 
-@responses.activate
-def test_fetch_posts_the_request_the_site_expects():
-    responses.add(responses.POST, SITE.ajax_url, body="<table></table>", status=200)
-
-    fetch_tab(PRIMARY, SITE, sleep=no_sleep)
-
-    request = responses.calls[0].request
-    assert request.method == "POST"
-    body = dict(pair.split("=", 1) for pair in request.body.split("&"))
-    assert body["action"] == SITE.action
-    assert body["buttonid"] == "5"
-    assert body["filterid"] == "18"
-    assert body["gametypeid"] == "1"
+OK = {"status": "Success", "result": []}
+URL = "https://booking.invalid/API/portal/public/getOpenPlayGames/VB"
 
 
 @responses.activate
-def test_fetch_identifies_itself_from_the_site_profile():
-    responses.add(responses.POST, SITE.ajax_url, body="ok", status=200)
+def test_fetch_asks_for_the_whole_listing_and_says_who_it_is():
+    responses.add(responses.GET, URL, json=OK)
 
-    fetch_tab(PRIMARY, SITE, sleep=no_sleep)
+    assert fetch_games(SITE, sleep=no_sleep) == OK
 
-    headers = responses.calls[0].request.headers
-    assert headers["User-Agent"] == SITE.user_agent
-    assert headers["Referer"] == SITE.referer
-
-
-@responses.activate
-def test_fetch_returns_the_body():
-    responses.add(responses.POST, SITE.ajax_url, body="<table>rows</table>", status=200)
-
-    assert fetch_tab(PRIMARY, SITE, sleep=no_sleep) == "<table>rows</table>"
+    assert responses.calls[0].request.headers["User-Agent"] == SITE.user_agent
+    assert "Cookie" not in responses.calls[0].request.headers
 
 
 @responses.activate
-def test_fetch_retries_a_server_error_then_succeeds():
-    responses.add(responses.POST, SITE.ajax_url, body="boom", status=503)
-    responses.add(responses.POST, SITE.ajax_url, body="recovered", status=200)
+@pytest.mark.parametrize(
+    "first",
+    [
+        {"body": "boom", "status": 503},
+        {"body": "<html>We're upgrading</html>", "status": 200},
+        {"json": {"status": "Error", "message": "db"}, "status": 200},
+        {"json": ["unexpected"], "status": 200},
+    ],
+)
+def test_fetch_retries_until_the_api_says_success(first):
+    """The API reports its own errors with HTTP 200, so the status code proves nothing."""
+    responses.add(responses.GET, URL, **first)
+    responses.add(responses.GET, URL, json=OK)
 
-    assert fetch_tab(PRIMARY, SITE, sleep=no_sleep) == "recovered"
+    assert fetch_games(SITE, sleep=no_sleep) == OK
     assert len(responses.calls) == 2
 
 
 @responses.activate
 def test_fetch_raises_after_exhausting_retries():
-    for _ in range(3):
-        responses.add(responses.POST, SITE.ajax_url, body="boom", status=503)
+    responses.add(responses.GET, URL, body="boom", status=503)
 
-    with pytest.raises(FetchError, match="giving up"):
-        fetch_tab(PRIMARY, SITE, retries=3, sleep=no_sleep)
+    with pytest.raises(FetchError, match="giving up after 3 attempts .HTTP 503."):
+        fetch_games(SITE, retries=3, sleep=no_sleep)
 
 
 @responses.activate
 def test_fetch_does_not_retry_a_client_error():
-    responses.add(responses.POST, SITE.ajax_url, body="nope", status=404)
+    responses.add(responses.GET, URL, body="nope", status=404)
 
     with pytest.raises(FetchError, match="not retried"):
-        fetch_tab(PRIMARY, SITE, retries=3, sleep=no_sleep)
+        fetch_games(SITE, retries=3, sleep=no_sleep)
 
     assert len(responses.calls) == 1
+
+
+@responses.activate
+def test_fetch_waits_as_long_as_the_rate_limit_asks():
+    responses.add(responses.GET, URL, status=429, headers={"Retry-After": "17"})
+    responses.add(responses.GET, URL, json=OK)
+    waits: list[float] = []
+
+    fetch_games(SITE, sleep=waits.append)
+
+    assert waits == [17.0]
 
 
 # The site profile is a secret so that this public repo never names the target. These
@@ -100,14 +100,14 @@ def test_fetch_does_not_retry_a_client_error():
 
 
 def test_redact_scrubs_the_shapes_requests_actually_emits():
-    host = urlsplit(SITE.ajax_url).hostname
-    path = urlsplit(SITE.ajax_url).path
+    host = urlsplit(URL).hostname
+    path = urlsplit(URL).path
 
     samples = [
         f"HTTPSConnectionPool(host='{host}', port=443): Read timed out. (read timeout=20)",
         f"HTTPSConnectionPool(host='{host}', port=443): Max retries exceeded with "
         f"url: {path} (Caused by NewConnectionError('name resolution failed'))",
-        f"posting to {SITE.ajax_url} blew up",
+        f"asking {URL} blew up",
     ]
 
     for sample in samples:
@@ -119,38 +119,61 @@ def test_redact_scrubs_the_shapes_requests_actually_emits():
 
 
 def test_redact_leaves_a_message_with_nothing_to_hide_alone():
-    assert redact_fetch_error("primary: HTTP 503", SITE) == "primary: HTTP 503"
+    assert redact_fetch_error("listing: HTTP 503", SITE) == "listing: HTTP 503"
 
 
 @responses.activate
 def test_a_fetch_error_never_names_the_watched_site():
-    host = urlsplit(SITE.ajax_url).hostname
-    boom = requests.exceptions.ReadTimeout(
+    host = urlsplit(URL).hostname
+    responses.add(responses.GET, URL, body=requests.exceptions.ReadTimeout(
         f"HTTPSConnectionPool(host='{host}', port=443): Read timed out. (read timeout=20)"
-    )
-    for _ in range(2):
-        responses.add(responses.POST, SITE.ajax_url, body=boom)
+    ))
 
     with pytest.raises(FetchError) as caught:
-        fetch_tab(PRIMARY, SITE, retries=2, sleep=no_sleep)
+        fetch_games(SITE, retries=2, sleep=no_sleep)
 
     message = str(caught.value)
     assert host not in message
-    assert urlsplit(SITE.ajax_url).path not in message
-    # Our own tab key is not the site's business to keep - rules.yaml names it in public.
-    assert "primary" in message
+    assert urlsplit(URL).path not in message
     assert "timed out" in message
 
 
-def test_every_tab_has_a_distinct_buttonid_filterid_pair():
-    pairs = {(t.buttonid, t.filterid) for t in SITE.tabs.values()}
+# --------------------------------------------------------------------------
+# site profile
+# --------------------------------------------------------------------------
 
-    assert len(pairs) == len(SITE.tabs)
+
+def test_a_profile_is_read(monkeypatch):
+    monkeypatch.setenv("SITE_PROFILE", (
+        "base_url: https://booking.invalid/\n"
+        "tabs:\n  fri: {label: Friday, gym_id: 50, day: Friday}\n  sun: {day: sunday}\n"
+    ))
+
+    site = load_site()
+
+    assert site.games_url == URL
+    assert site.origin == "https://booking.invalid"
+    assert site.book_url == "https://booking.invalid/openplay/VB"
+    assert (site.tab("fri").gym_id, site.tab("fri").day) == (50, "friday")
+    assert site.tab("sun").gym_id is None
+
+
+@pytest.mark.parametrize(
+    "tab, complaint",
+    [("{buttonid: 5, filterid: 18}", "needs a gym_id"), ("{day: funday}", "unknown day")],
+)
+def test_a_tab_that_would_claim_the_wrong_rows_is_refused(monkeypatch, tab, complaint):
+    """The first is a profile still written for the old site. It must fail, not mislabel
+    every row on the new one."""
+    monkeypatch.setenv(
+        "SITE_PROFILE", f"base_url: https://booking.invalid/\ntabs:\n  primary: {tab}\n"
+    )
+
+    with pytest.raises(SiteConfigError, match=complaint):
+        load_site()
 
 
 def test_unknown_tab_key_is_rejected():
-    from slotwatch.site import SiteConfigError
-
     with pytest.raises(SiteConfigError, match="unknown tab"):
         SITE.tab("atlantis_tuesday")
 

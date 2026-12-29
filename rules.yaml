@@ -5,85 +5,70 @@
 # in the runtime site profile. See site.example.yaml.
 
 poll:
-  # Tab keys as defined in your site profile's `tabs:` section. Each is one extra
-  # request per poll.
-  #
-  # `w50th` was dropped on 2026-08-26: the tab now returns a well-formed table with zero
-  # rows, so that series has ended rather than the parser having broken. Re-add it here
-  # if the Friday W50th sessions are listed again - the profile still defines the tab.
+  # Tab keys as defined in your site profile's `tabs:` section. All of them come out of the
+  # same single request, so an extra tab costs nothing.
   tabs: [primary, beacon]
 
   # All window times below are in this zone, evaluated with real DST rules.
   timezone: America/New_York
 
-  # --- TEMPORARY since 2026-12-23: hourly everywhere, while the site is down -----------
-  # The site went offline on 2026-12-22 to move to a new system, and answers every URL
-  # with a 503 "we're upgrading our website" page. Nothing can open up until it returns,
-  # and the endpoint and parser here will probably need updating before the bot can read
-  # it again. Hourly is enough to notice it coming back.
-  #
-  # Once the bot can read the new site, restore `drop_watch_minutes: 5`, and
-  # `interval_seconds: 30` on both windows. The comments beside each explain those values.
-
   # Don't re-announce the same slot inside this window if it flaps full <-> open.
   cooldown_hours: 6
-  # Scraper-health warnings are rate-limited harder so a persistent break can't spam.
+  # Scraper-health and expired-login warnings are rate-limited harder.
   health_cooldown_hours: 12
 
-  # Consecutive fetch failures before you're told the scraper may be down.
-  failure_threshold: 3
+  # Consecutive failed polls before you're told the scraper may be down: about 3 minutes.
+  failure_threshold: 12
   # Random spread on each sleep so requests aren't perfectly periodic. Centred on zero
-  # since 2026-12-19 (±N/2), so it no longer slows the average cadence - it used to be
-  # additive, which at short intervals cost a visible share of the day's polls. 6s keeps
-  # a 30-second cadence aperiodic without letting any two polls land closer than ~27s.
-  jitter_seconds: 6
+  # (±N/2), so it does not slow the average cadence.
+  jitter_seconds: 4
 
-  # Every hour outside the windows below, any day of the week, poll at this slower
-  # cadence. Polls here fire alerts like any other, but are not counted in the daily
-  # coverage report, which still measures the windows alone.
+  # Every 10 seconds, at every hour, since the site moved in 2026-12. Two reasons.
   #
-  # Why: a batch drop is published whenever the venue gets round to it. The 2026-10-14
-  # Sunday batch was listed overnight; by the first in-window poll at 10:02, all eight
-  # Court 1 4pm dates were already full and six never opened again. No in-window cadence
-  # could have caught that. Five minutes is enough for a drop - published batches have
-  # sold out over tens of minutes, not seconds - and adds ~400-580 requests a day.
+  # It is cheap now. The new site serves every venue in one 0.6 KB response, so this is 6
+  # requests a minute against the 100 a minute the site says it allows, and far less data than
+  # the old 30-second cadence pulled.
   #
-  # The cost is that one Actions job is now always running (see poll.yml). Remove this
-  # line to return to polling inside the windows only.
-  drop_watch_minutes: 60 # TEMPORARY, normally 5 - see the top of this section
-
-  # Every 30 seconds inside the windows (was 3 minutes, with a 1-minute Friday block).
-  # About half of all reopenings on record were caught 11:00-12:00 and 14:30-15:30, and
-  # ten landed at 15:02-15:08 - just past the old Friday block's 15:00 edge, at 3-minute
-  # cadence. 30 seconds everywhere removes that edge and puts the average detection lag
-  # at ~15 seconds. 840 polls on a 7-hour day, two tabs each: ~1,700 requests.
+  # And the old weekday 10:00-17:00 window was built on a refund rule that is gone. That
+  # rule wanted weekend cancellations in by Friday 3pm. The new one gives wallet credit up
+  # to 12 hours before the start, so for a 7:30pm Friday session the last moment is 7:30am
+  # that day, and for a 4pm Sunday one it is 4am. Expect spots to open late in the evening
+  # and early in the morning, when the old window was shut.
   #
-  # Weekdays only. Cancellations must be submitted by 3pm Friday to earn a refund, so
-  # nearly all of them land inside Mon-Fri. Weekend cancellations are no longer missed
-  # entirely - the drop watch above sees them, at its slower cadence.
-  # Opens at 10:00 rather than 09:00: the first hour bought little, and a narrower window
-  # is cheaper to cover completely than a wider one covered half the time.
-  #
-  # --- TEMPORARY: Mon 2026-12-21 and Tue 2026-12-22 run 08:00-21:00 -----------------
-  # A new batch is expected on those two days, and a batch drop is the one event whose
-  # timing is not governed by the Friday refund cutoff - it happens whenever the venue
-  # gets round to publishing it. The drop watch covers every hour at 5 minutes; these two
-  # days buy the full 30-second cadence across the likeliest publishing hours instead.
-  # The 2026-10-13 Beacon batch showed why speed still matters on drop day: listed full
-  # at 15:30, opened ~16:00, and all four Advanced dates were gone by 17:00.
-  #
-  # Revert to `[mon, tue, wed, thu] 10:00-17:00` once the Sunday batch has landed (the
-  # Beacon one landed 2026-12-21). 13 hours at 30 seconds is 1,560 polls a day.
+  # The windows decide only what the daily coverage report measures, and when it is sent.
+  # The drop watch covers every other hour at the same speed.
+  drop_watch_seconds: 10
   windows:
-    - days: [mon, tue]
+    - days: [mon, tue, wed, thu, fri, sat, sun]
       start: "08:00"
-      end: "21:00"
-      interval_minutes: 60 # TEMPORARY, normally interval_seconds: 30
+      end: "22:00"
+      interval_seconds: 10
 
-    - days: [wed, thu, fri]
-      start: "10:00"
-      end: "17:00"
-      interval_minutes: 60 # TEMPORARY, normally interval_seconds: 30
+# --- Auto-checkout ----------------------------------------------------------------------
+# Lets the bot buy a slot the moment it opens, before it even messages you, for rules that
+# say `auto_buy: true`. It needs both `enabled: true` here and your login cookie in the
+# SITE_SESSION secret. README.md has the steps.
+#
+#   Wallet covers the price  -> bought outright. No card, no tap.
+#   Wallet is short          -> you get a link to pay by card. The spot is NOT reserved
+#                               until you pay, so keep the wallet funded.
+#
+# The wallet balance is the most it can ever spend by itself. Turning this on means you
+# have read the site's Waiver and Release and accept it for every session it buys.
+auto_checkout:
+  enabled: false
+  # The most sessions to order in any 24 hours, however many open at once.
+  max_per_day: 2
+  # Never buy a session costing more than this.
+  max_fee: 25
+  # Never buy one starting sooner than this. 12 hours is the site's own cut-off for getting
+  # credit back, so anything it buys can still be undone. Lower it to also catch
+  # last-minute spots, which can't be.
+  min_notice_hours: 12
+  # Whether to start the checkout and send a payment link when the wallet is short.
+  hold_unfunded: true
+  # Dates you can't make, as YYYY-MM-DD. It also never books two sessions on one day.
+  skip_dates: []
 
 notify:
   # The webhook URL is read from this environment variable, never stored here.
@@ -107,16 +92,15 @@ notify:
   # *does* mention you, because that is a day where silence proves nothing.
   coverage_floor_percent: 75
 
-  # One-tap checkout. Every alert row that is open gets a "⚡ Checkout" link to this
-  # page (docs/go.html, served by GitHub Pages), which posts the site's own booking form
-  # from your browser with the row ticked and your details filled in - straight to the
-  # payment page. When several rows open at once, they also get combined links of up to
-  # 4 rows each, the form's own limit - one tap and one payment per link.
+  # One-tap checkout. Every alert row that is open gets a "⚡ Checkout" link. In a browser
+  # with the userscript installed, it orders that row at once: paid from your wallet if
+  # that covers it, otherwise straight to the card page. In any other browser it just opens
+  # the listing. When several rows open together they also get combined links of up to 4
+  # rows, the site's own limit per order.
   #
-  # Nothing identifying is in the link or this file: the page learns where to post, and
-  # your name and email, from a setup done once in your own browser. The deploy-check
-  # message carries a setup link with the address filled in, and a preview link that
-  # shows the filled form without sending it. Comment out to drop the links.
+  # This page (docs/go.html, on GitHub Pages) hands out the userscript, through the setup
+  # link in the deploy-check message, and opens the payment page for an unpaid order. Comment
+  # out to drop the links.
   checkout_link_base: "https://superwalldying.github.io/slotwatch/go.html"
 
 # Rules scope by `tab:` rather than by venue name. The venue strings differ in
@@ -150,6 +134,7 @@ rules:
     match: regex
     date: any
     triggers: [new_slot, reopened, listed]
+    auto_buy: true # only once auto_checkout is enabled above
 
   # Beacon Advanced. `new_slot` was restored on 2026-12-19, which is what the note left
   # here on 2026-08-26 said to do "when that changes": the listing it was waiting out
@@ -169,6 +154,7 @@ rules:
     level: "Advanced"
     date: any
     triggers: [new_slot, reopened, listed]
+    auto_buy: true # only once auto_checkout is enabled above
 
   # There was a TEMPORARY catch-all here for the 2026-12 batch: any new row, either tab,
   # whatever its level or time. It was removed on 2026-12-21 at the user's request. The

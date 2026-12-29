@@ -7,6 +7,7 @@ replay the reopened capture and assert exactly one notification for the target s
 from __future__ import annotations
 
 import datetime as dt
+import json
 
 import pytest
 import responses
@@ -49,12 +50,10 @@ def config(tmp_path):
 
 SITE_YAML = """
 base_url: "https://booking.invalid/"
-action: "test_tab_content_action"
 tabs:
   primary:
     label: "Sunday sessions"
-    buttonid: 5
-    filterid: 18
+    day: sunday
 """
 
 
@@ -74,7 +73,7 @@ def fixture_text(name: str) -> str:
 
 def test_cold_start_seeds_silently(config):
     state, sent = poll(
-        config, State(), now=NOW, fixture=fixture_text("primary_live.html"),
+        config, State(), now=NOW, fixture=fixture_text("primary_live.json"),
         dry_run=True,
     )
 
@@ -85,12 +84,12 @@ def test_cold_start_seeds_silently(config):
 
 def test_reopening_after_seeding_notifies_exactly_once(config):
     seeded, _ = poll(
-        config, State(), now=NOW, fixture=fixture_text("primary_live.html"),
+        config, State(), now=NOW, fixture=fixture_text("primary_live.json"),
         dry_run=True,
     )
 
     _, sent = poll(
-        config, seeded, now=NOW, fixture=fixture_text("primary_reopened.html"),
+        config, seeded, now=NOW, fixture=fixture_text("primary_reopened.json"),
         dry_run=True,
     )
 
@@ -101,7 +100,7 @@ def test_reopening_after_seeding_notifies_exactly_once(config):
 
 
 def test_unchanged_page_is_silent(config):
-    live = fixture_text("primary_live.html")
+    live = fixture_text("primary_live.json")
     seeded, _ = poll(config, State(), now=NOW, fixture=live, dry_run=True)
 
     _, sent = poll(config, seeded, now=NOW, fixture=live, dry_run=True)
@@ -112,12 +111,12 @@ def test_unchanged_page_is_silent(config):
 def test_new_sunday_only_pings_slots_the_rules_want(config):
     """The new date brings 6 rows, but only Intermediate - Court 1 / 4pm is watched."""
     seeded, _ = poll(
-        config, State(), now=NOW, fixture=fixture_text("primary_live.html"),
+        config, State(), now=NOW, fixture=fixture_text("primary_live.json"),
         dry_run=True,
     )
 
     _, sent = poll(
-        config, seeded, now=NOW, fixture=fixture_text("primary_new_date.html"),
+        config, seeded, now=NOW, fixture=fixture_text("primary_new_date.json"),
         dry_run=True,
     )
 
@@ -130,12 +129,12 @@ def test_new_sunday_only_pings_slots_the_rules_want(config):
 
 def test_empty_state_after_seeding_raises_health(config):
     seeded, _ = poll(
-        config, State(), now=NOW, fixture=fixture_text("primary_live.html"),
+        config, State(), now=NOW, fixture=fixture_text("primary_live.json"),
         dry_run=True,
     )
 
     _, sent = poll(
-        config, seeded, now=NOW, fixture=fixture_text("primary_empty.html"), dry_run=True
+        config, seeded, now=NOW, fixture=fixture_text("primary_empty.json"), dry_run=True
     )
 
     assert [e.type for e in sent] == [EventType.HEALTH]
@@ -143,12 +142,12 @@ def test_empty_state_after_seeding_raises_health(config):
 
 def test_layout_change_reaches_you_even_though_no_rule_matches(config):
     seeded, _ = poll(
-        config, State(), now=NOW, fixture=fixture_text("primary_live.html"),
+        config, State(), now=NOW, fixture=fixture_text("primary_live.json"),
         dry_run=True,
     )
 
     _, sent = poll(
-        config, seeded, now=NOW, fixture=fixture_text("layout_changed.html"), dry_run=True
+        config, seeded, now=NOW, fixture=fixture_text("layout_changed.json"), dry_run=True
     )
 
     assert any(e.type is EventType.HEALTH for e in sent)
@@ -156,8 +155,8 @@ def test_layout_change_reaches_you_even_though_no_rule_matches(config):
 
 def test_cooldown_prevents_a_repeat_ping_on_the_next_poll(config):
     """A slot sitting at '2 Spaces' must not re-ping every 3 minutes."""
-    live = fixture_text("primary_live.html")
-    reopened = fixture_text("primary_reopened.html")
+    live = fixture_text("primary_live.json")
+    reopened = fixture_text("primary_reopened.json")
 
     state, _ = poll(config, State(), now=NOW, fixture=live, dry_run=True)
     # dry_run deliberately does not mark notified, so drive the real path instead.
@@ -178,8 +177,8 @@ def test_cooldown_prevents_a_repeat_ping_on_the_next_poll(config):
 
 def test_continuously_open_slot_does_not_re_ping(config):
     """Once announced, a slot that simply stays open is not news again."""
-    live = fixture_text("primary_live.html")
-    reopened = fixture_text("primary_reopened.html")
+    live = fixture_text("primary_live.json")
+    reopened = fixture_text("primary_reopened.json")
 
     state, _ = poll(config, State(), now=NOW, fixture=live, dry_run=True)
     with responses.RequestsMock() as mock:
@@ -199,8 +198,8 @@ def test_continuously_open_slot_does_not_re_ping(config):
 def test_flapping_slot_re_pings_only_after_the_cooldown(config):
     """Sold Out -> open -> Sold Out -> open is two genuine transitions, but the
     cooldown decides whether the second one is worth another buzz."""
-    live = fixture_text("primary_live.html")
-    reopened = fixture_text("primary_reopened.html")
+    live = fixture_text("primary_live.json")
+    reopened = fixture_text("primary_reopened.json")
     webhook = "https://discord.com/api/webhooks/x/y"
 
     state, _ = poll(config, State(), now=NOW, fixture=live, dry_run=True)
@@ -237,8 +236,8 @@ def test_flapping_slot_re_pings_only_after_the_cooldown(config):
 
 
 def test_discord_failure_does_not_mark_the_event_as_notified(config):
-    live = fixture_text("primary_live.html")
-    reopened = fixture_text("primary_reopened.html")
+    live = fixture_text("primary_live.json")
+    reopened = fixture_text("primary_reopened.json")
     state, _ = poll(config, State(), now=NOW, fixture=live, dry_run=True)
 
     with responses.RequestsMock() as mock:
@@ -268,7 +267,7 @@ def _always_fail(*_args, **_kwargs):
 
 
 def test_single_fetch_failure_is_not_worth_waking_you(config, monkeypatch):
-    monkeypatch.setattr("slotwatch.main.fetch_tab", _always_fail)
+    monkeypatch.setattr("slotwatch.main.fetch_games", _always_fail)
 
     state, sent = poll(config, State(seeded=True), now=NOW, dry_run=True)
 
@@ -277,7 +276,7 @@ def test_single_fetch_failure_is_not_worth_waking_you(config, monkeypatch):
 
 
 def test_failure_streak_reaching_the_threshold_raises_health(config, monkeypatch):
-    monkeypatch.setattr("slotwatch.main.fetch_tab", _always_fail)
+    monkeypatch.setattr("slotwatch.main.fetch_games", _always_fail)
     state = State(seeded=True)
 
     for _ in range(3):
@@ -289,12 +288,12 @@ def test_failure_streak_reaching_the_threshold_raises_health(config, monkeypatch
 
 
 def test_a_successful_poll_clears_the_failure_streak(config, monkeypatch):
-    monkeypatch.setattr("slotwatch.main.fetch_tab", _always_fail)
+    monkeypatch.setattr("slotwatch.main.fetch_games", _always_fail)
     state, _ = poll(config, State(seeded=True), now=NOW, dry_run=True)
     assert state.failure_streak == 1
 
     state, _ = poll(
-        config, state, now=NOW, fixture=fixture_text("primary_live.html"),
+        config, state, now=NOW, fixture=fixture_text("primary_live.json"),
         dry_run=True,
     )
 
@@ -306,46 +305,26 @@ def test_a_successful_poll_clears_the_failure_streak(config, monkeypatch):
 # --------------------------------------------------------------------------
 
 
-def test_multiple_tabs_are_aggregated_into_one_observation(tmp_path, monkeypatch):
-    """State is keyed by game_id across all tabs, so recording them one at a time
-    would erase whichever tab was read first."""
+def test_one_request_covers_every_tab(tmp_path, monkeypatch):
+    """The site lists every venue in one response, so watching more costs nothing."""
     path = tmp_path / "rules.yaml"
     path.write_text(
-        CONFIG_YAML.replace(
-            "tabs: [primary]", "tabs: [primary, secondary]"
-        ),
+        CONFIG_YAML.replace("tabs: [primary]", "tabs: [primary, secondary]"),
         encoding="utf-8",
     )
-    cfg = load_config(path)
-
-    served = {
-        "primary": fixture_text("primary_live.html"),
-        "secondary": fixture_text("primary_empty.html"),
-    }
+    listing = json.loads(fixture_text("primary_live.json"))
+    friday = {**listing["result"][0], "lngGameID": 99999, "Date": "07/31/2026", "GymID": 51}
+    listing["result"].append(friday)
+    calls = []
     monkeypatch.setattr(
-        "slotwatch.main.fetch_tab", lambda tab, site=None, **kw: served[tab.key]
+        "slotwatch.main.fetch_games", lambda site, **kw: calls.append(1) or listing
     )
 
-    state, sent = poll(cfg, State(), now=NOW, dry_run=True)
+    state, sent = poll(load_config(path), State(), now=NOW, dry_run=True)
 
-    assert len(state.slots) == 24  # 24 from Sunday, 0 from an empty Friday
+    assert len(calls) == 1
+    assert len(state.slots) == 25  # 24 from Sunday, 1 from Friday
     assert sent == []
-
-
-def test_anomalies_are_labelled_with_their_tab(tmp_path, monkeypatch):
-    path = tmp_path / "rules.yaml"
-    path.write_text(CONFIG_YAML, encoding="utf-8")
-    cfg = load_config(path)
-    monkeypatch.setattr(
-        "slotwatch.main.fetch_tab",
-        lambda tab, site=None, **kw: fixture_text("layout_changed.html"),
-    )
-
-    _, sent = poll(cfg, State(seeded=True, slots={"1": "sold_out"}), now=NOW,
-                        dry_run=True)
-
-    health = [e for e in sent if e.type is EventType.HEALTH]
-    assert health and "[primary]" in health[0].message
 
 
 # --------------------------------------------------------------------------
@@ -356,7 +335,7 @@ def test_anomalies_are_labelled_with_their_tab(tmp_path, monkeypatch):
 def test_state_survives_a_save_load_cycle(config, tmp_path):
     path = tmp_path / "seen.json"
     state, _ = poll(
-        config, State(), now=NOW, fixture=fixture_text("primary_live.html"),
+        config, State(), now=NOW, fixture=fixture_text("primary_live.json"),
         dry_run=True,
     )
     save(path, state)
@@ -425,7 +404,7 @@ def test_cli_dry_run_works_without_a_webhook(tmp_path, monkeypatch):
         "--once", "--dry-run", "--ignore-window",
         "--config", str(cfg),
         "--state", str(tmp_path / "s.json"),
-        "--fixture", str(FIXTURES / "primary_live.html"),
+        "--fixture", str(FIXTURES / "primary_live.json"),
     ])
 
     assert code == 0
@@ -445,7 +424,7 @@ def test_test_ping_reports_the_live_picture_without_touching_state(config, tmp_p
         mock.add(responses.POST, webhook, status=204)
         code = run_test_ping(
             config, SITE, webhook_url=webhook, mention=None, dry_run=False,
-            fixture=fixture_text("primary_live.html"),
+            fixture=fixture_text("primary_live.json"),
         )
         body = mock.calls[0].request.body.decode()
 
@@ -463,7 +442,7 @@ def test_test_ping_counts_slots_its_rules_would_catch(config):
         run_test_ping(
             config, SITE, webhook_url="https://discord.com/api/webhooks/x/y",
             mention=None, dry_run=False,
-            fixture=fixture_text("primary_live.html"),
+            fixture=fixture_text("primary_live.json"),
         )
         body = mock.calls[0].request.body.decode()
 
@@ -476,7 +455,7 @@ def test_test_ping_fails_on_drifted_markup(config):
         code = run_test_ping(
             config, SITE, webhook_url="https://discord.com/api/webhooks/x/y",
             mention=None, dry_run=False,
-            fixture=fixture_text("layout_changed.html"),
+            fixture=fixture_text("layout_changed.json"),
         )
         body = mock.calls[0].request.body.decode()
 
@@ -485,7 +464,7 @@ def test_test_ping_fails_on_drifted_markup(config):
 
 
 def test_test_ping_fails_when_the_site_is_unreachable(config, monkeypatch):
-    monkeypatch.setattr("slotwatch.main.fetch_tab", _always_fail)
+    monkeypatch.setattr("slotwatch.main.fetch_games", _always_fail)
 
     with responses.RequestsMock() as mock:
         mock.add(responses.POST, "https://discord.com/api/webhooks/x/y", status=204)
@@ -502,7 +481,7 @@ def test_test_ping_fails_when_the_site_is_unreachable(config, monkeypatch):
 def test_test_ping_dry_run_posts_nothing(config):
     code = run_test_ping(
         config, SITE, webhook_url=None, mention=None, dry_run=True,
-        fixture=fixture_text("primary_live.html"),
+        fixture=fixture_text("primary_live.json"),
     )
 
     assert code == 0
@@ -514,7 +493,7 @@ def test_test_ping_returns_nonzero_if_discord_rejects_it(config):
         code = run_test_ping(
             config, SITE, webhook_url="https://discord.com/api/webhooks/x/y",
             mention=None, dry_run=False,
-            fixture=fixture_text("primary_live.html"),
+            fixture=fixture_text("primary_live.json"),
         )
 
     assert code == 1
@@ -529,7 +508,7 @@ def test_cli_exposes_test_ping(tmp_path, monkeypatch):
         "--test-ping", "--dry-run",
         "--config", str(cfg),
         "--state", str(tmp_path / "s.json"),
-        "--fixture", str(FIXTURES / "primary_live.html"),
+        "--fixture", str(FIXTURES / "primary_live.json"),
     ])
 
     assert code == 0

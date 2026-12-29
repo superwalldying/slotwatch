@@ -10,12 +10,14 @@ details live in this file.
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
 import re
+from decimal import Decimal
 from statistics import median
 from urllib.parse import quote
 
-from .models import Availability, Event, EventType
+from .models import Availability, Event, EventType, Order, OrderStatus
 
 # Placeholders only. Real values arrive from the site profile at call time. The page
 # cannot deep-link a tab (tab switching is JS-driven), so every message names the tab to
@@ -53,35 +55,37 @@ _TOTAL_BUDGET = TOTAL_LIMIT - 300
 # Never squeeze a tab below a few rows, whatever else is in the message.
 _MIN_DESCRIPTION_BUDGET = 600
 
-# The booking form refuses more than this many rows at once ("You may select up to 4
-# dates"), so a combined checkout link never carries more.
+# "Can only purchase up to 4 sessions per order", in the site's words, so a combined
+# checkout link never carries more.
 CHECKOUT_MAX_ROWS = 4
-_FORM_VALUE_RE = re.compile(r"\d+#\d+#\d+(?:\.\d+)?")
+
+# A payment token has to fit in an embed with room to spare for the text around it.
+_PAY_TOKEN_RE = re.compile(r"[A-Za-z0-9+/=_.-]{1,3000}")
 
 
-def checkout_link(
-    base: str | None, slots, *, game_type: int = 1, review: bool = False
-) -> str | None:
-    """Link to docs/go.html that checks out these rows in one tap, or None.
+def link_key(webhook_url: str | None) -> str | None:
+    """The shared secret that makes the userscript trust an alert's link.
 
-    Carries only the rows' checkbox values and the form's game type. No name, no email
-    and no site: the page reads those from setup done once in your own browser, so a
-    forwarded alert hands nobody your details, and the link cannot point the page at
-    some other site. Rows without a well-formed value are left out rather than sent
-    to a form that would reject them.
+    With the script installed, opening a checkout link buys, and any web page could send
+    your browser to one. So links carry this key and the script ignores links without it.
+    Derived from the webhook URL, which is already secret, so there is nothing new to store.
     """
-    if not base:
+    if not webhook_url:
         return None
-    values = [
-        slot.form_value for slot in slots
-        if _FORM_VALUE_RE.fullmatch(getattr(slot, "form_value", "") or "")
-    ][:CHECKOUT_MAX_ROWS]
-    if not values:
+    return hashlib.sha256(f"slotwatch-link:{webhook_url}".encode()).hexdigest()[:16]
+
+
+def checkout_link(book_url: str | None, slots, key: str | None) -> str | None:
+    """Link that checks out these rows in one tap, or None.
+
+    It opens the booking site's own page with the rows in the fragment. In a browser with
+    the userscript from docs/go.html, the script takes over and orders them. In any other,
+    the fragment means nothing and you land on the ordinary listing.
+    """
+    ids = [s.game_id for s in slots if s.game_id.isdigit()][:CHECKOUT_MAX_ROWS]
+    if not book_url or not key or not ids:
         return None
-    fragment = "g=" + ",".join(quote(v, safe="") for v in values) + f"&t={int(game_type)}"
-    if review:
-        fragment += "&review=1"
-    return f"{base.split('#', 1)[0]}#{fragment}"
+    return f"{book_url.split('#', 1)[0]}#slotwatch={','.join(ids)}&k={key}"
 
 
 # A drop can open more rows than one checkout takes. Past CHECKOUT_MAX_ROWS the rows go
@@ -92,36 +96,38 @@ _MAX_CHECKOUT_GROUPS = 6
 
 
 def checkout_groups(
-    base: str | None, slots, *, game_type: int = 1
+    book_url: str | None, slots, key: str | None
 ) -> list[tuple[list, str]]:
     """Split rows, in order, into checkout-sized groups, each with its own link.
 
-    Malformed rows are dropped *before* grouping, so one bad row cannot push a good one
+    Unusable rows are dropped *before* grouping, so one bad row cannot push a good one
     out into a group of its own.
     """
-    if not base:
-        return []
-    usable = [
-        slot for slot in slots
-        if _FORM_VALUE_RE.fullmatch(getattr(slot, "form_value", "") or "")
-    ]
+    usable = [slot for slot in slots if slot.game_id.isdigit()]
     groups = []
     for start in range(0, len(usable), CHECKOUT_MAX_ROWS):
         rows = usable[start:start + CHECKOUT_MAX_ROWS]
-        groups.append((rows, checkout_link(base, rows, game_type=game_type)))
+        link = checkout_link(book_url, rows, key)
+        if link:
+            groups.append((rows, link))
     return groups
 
 
-def checkout_setup_link(base: str | None, checkout_url: str | None) -> str | None:
-    """Link that opens go.html's setup screen with the form's address filled in.
-
-    Setup still needs your name and email and an explicit Save, and only setup ever
-    sets the address - a checkout link cannot - so this is a convenience, not a way
-    for a link to redirect the page.
-    """
-    if not base or not checkout_url:
+def checkout_setup_link(base: str | None, api_url: str | None, key: str | None) -> str | None:
+    """Link to go.html that builds the userscript for this site and this key."""
+    if not base or not api_url or not key:
         return None
-    return f"{base.split('#', 1)[0]}#setup={quote(checkout_url, safe='')}"
+    return f"{base.split('#', 1)[0]}#setup={quote(api_url, safe='')}&k={key}"
+
+
+def pay_link(base: str | None, token: str) -> str | None:
+    """Link to go.html that opens the card processor's page for a checkout already begun.
+
+    That page only accepts a form POST, which a link cannot make, so go.html makes it.
+    """
+    if not base or not _PAY_TOKEN_RE.fullmatch(token):
+        return None
+    return f"{base.split('#', 1)[0]}#pay={token}"
 
 
 def classify_mention(value: str | None) -> str:
@@ -210,9 +216,15 @@ def _fee(slot) -> str:
     return f"${slot.fee}" if slot.fee is not None else "$?"
 
 
-def _slot_line(event: Event, link: str | None = None) -> str:
+def _row(slot) -> str:
+    return f"**{slot.date_raw}** · {slot.level} · {slot.time_raw} · {_fee(slot)}"
+
+
+def _slot_line(event: Event, link: str | None = None, note: str | None = None) -> str:
     slot = event.slot
-    head = f"**{slot.date_raw}** · {slot.level} · {slot.time_raw} · {_fee(slot)}"
+    head = _row(slot)
+    if slot.status:
+        head += f" · ⚠️ {slot.status}"
     now = describe_availability(slot)
     if event.type is EventType.LISTED:
         tail = "↳ listed, **not open yet**"
@@ -224,6 +236,8 @@ def _slot_line(event: Event, link: str | None = None) -> str:
         tail = f"↳ newly listed → **{now}**"
     if link:
         tail += f" · [⚡ Checkout]({link})"
+    if note:
+        tail += f"\n↳ not bought for you: {note}"
     return f"{head}\n{tail}"
 
 
@@ -254,11 +268,11 @@ def _span(rows) -> str:
     return first if first == last else f"{first} – {last}"
 
 
-def _checkout_block(opening: list[Event], base: str | None, game_type: int) -> str:
+def _checkout_block(opening: list[Event], book_url: str, key: str | None) -> str:
     """The combined checkout link(s) for a message with several open rows, or ""."""
     if len(opening) < 2:
         return ""
-    groups = checkout_groups(base, [e.slot for e in opening], game_type=game_type)
+    groups = checkout_groups(book_url, [e.slot for e in opening], key)
     if not groups:
         return ""
     covered = sum(len(rows) for rows, _ in groups)
@@ -284,8 +298,8 @@ def _slot_embed(
     tab_label: str = TAB_LABEL,
     book_url: str = BOOK_URL,
     *,
-    checkout_base: str | None = None,
-    game_type: int = 1,
+    checkout_key: str | None = None,
+    notes: dict[str, str] | None = None,
     budget: int = _DESCRIPTION_BUDGET,
 ) -> dict:
     opening = [e for e in events if e.type is not EventType.LISTED]
@@ -301,13 +315,14 @@ def _slot_embed(
         _slot_line(
             e,
             None if e.type is EventType.LISTED
-            else checkout_link(checkout_base, [e.slot], game_type=game_type),
+            else checkout_link(book_url, [e.slot], checkout_key),
+            (notes or {}).get(e.slot.game_id),
         )
         for e in events
     ]
     # The combined links cover every open row, including any the budget leaves out of the
     # list below, so they are charged first and the rows get what is left.
-    block = _checkout_block(opening, checkout_base, game_type)
+    block = _checkout_block(opening, book_url, checkout_key)
     rows_budget = budget - (len(block) + 2 if block else 0)
     description = _join_within_budget(lines, max(rows_budget, 0))
     if block:
@@ -351,6 +366,76 @@ def _health_embed(events: list[Event]) -> dict:
     }
 
 
+def _account_embed(events: list[Event], login_url: str) -> dict:
+    where = f"[Log in]({login_url})" if login_url else "Log in"
+    return {
+        "title": "🔑 Auto-checkout is off — log in again",
+        "color": COLOR_HEALTH,
+        "description": (
+            f"{events[0].message}\n\n{where} in a browser, then update the "
+            "`SITE_SESSION` secret with the new cookie. Alerts still work meanwhile; "
+            "nothing will be bought for you."
+        ),
+    }
+
+
+def build_order_payload(
+    order: Order,
+    *,
+    origin: str,
+    checkout_base: str | None = None,
+    mention: str | None = None,
+    username: str | None = None,
+    avatar_url: str | None = None,
+) -> dict:
+    """One message per order the bot placed. Always mentions you: money moved, or is
+    waiting on you."""
+    count = f"{len(order.slots)} session{'s' if len(order.slots) != 1 else ''}"
+    total = sum((s.fee for s in order.slots if s.fee is not None), Decimal(0))
+    mine = f"{origin}/profile/reservations"
+    lines = [_row(slot) for slot in order.slots]
+
+    if order.status is OrderStatus.BOUGHT:
+        title, color = f"✅ Bought — {count}", COLOR_OPENING
+        summary = f"bought {count} with your wallet (${total})"
+        receipt = (
+            f"[Receipt]({origin}/checkout/receipt/{quote(order.ref, safe='')}) · "
+            if order.ref else ""
+        )
+        lines.append(
+            f"\n{receipt}[My sessions]({mine})\n"
+            "Can't make it? Cancel at least 12 hours before the start to get wallet credit."
+        )
+    elif order.status is OrderStatus.HELD:
+        title, color = f"⏳ Not yours yet, pay now — {count}", COLOR_HEALTH
+        summary = f"{count} waiting on you: pay ${total} now to get it"
+        link = pay_link(checkout_base, order.ref)
+        lines.append(
+            f"\n**[⚡ Pay ${total} now]({link})**" if link
+            else f"\nNo payment link could be made. Open [the site]({origin}) and check out there."
+        )
+        lines.append(
+            "The spot isn't reserved until you pay, so someone else can still take it."
+        )
+    else:
+        title, color = f"❓ Order not confirmed — {count}", COLOR_TEST_FAIL
+        summary = f"tried to buy {count}, but the site never confirmed it"
+        lines.append(f"\nCheck [My sessions]({mine}) before you buy it by hand.")
+
+    mention = normalize_mention(mention)
+    payload: dict = {
+        "content": (f"{mention} {summary}" if mention else summary)[:CONTENT_LIMIT],
+        "embeds": [{
+            "title": title[:TITLE_LIMIT],
+            "color": color,
+            "description": "\n".join(lines)[:DESCRIPTION_LIMIT],
+        }],
+    }
+    if mention:
+        payload["allowed_mentions"] = {"parse": ["users"]}
+    return _apply_identity(payload, username, avatar_url)
+
+
 def build_payload(
     events: list[Event],
     *,
@@ -360,8 +445,9 @@ def build_payload(
     tab_display: dict[str, tuple[str, str]] | None = None,
     username: str | None = None,
     avatar_url: str | None = None,
-    checkout_base: str | None = None,
-    game_types: dict[str, int] | None = None,
+    checkout_key: str | None = None,
+    notes: dict[str, str] | None = None,
+    login_url: str = "",
 ) -> dict | None:
     """One payload for the whole batch, or None when there is nothing to say.
 
@@ -373,7 +459,8 @@ def build_payload(
         return None
 
     mention = normalize_mention(mention)
-    slot_events = [e for e in events if e.type is not EventType.HEALTH and e.slot]
+    slot_events = [e for e in events if e.slot]
+    account_events = [e for e in events if e.type is EventType.ACCOUNT]
     health_events = [e for e in events if e.type is EventType.HEALTH]
 
     # Preserve first-seen tab order so the output is deterministic.
@@ -390,13 +477,15 @@ def build_payload(
             embeds.append(
                 _slot_embed(
                     group, label, url,
-                    checkout_base=checkout_base,
-                    game_type=(game_types or {}).get(tab_key, 1),
+                    checkout_key=checkout_key,
+                    notes=notes,
                     budget=budget,
                 )
             )
         if health_events:
             embeds.append(_health_embed(health_events))
+        if account_events:
+            embeds.append(_account_embed(account_events, login_url))
         return embeds[:MAX_EMBEDS]
 
     # Each embed fits its own limit, but Discord also caps the *sum* across embeds, and
@@ -411,7 +500,7 @@ def build_payload(
         budget = max(int(budget * 0.8), _MIN_DESCRIPTION_BUDGET)
         payload = {"embeds": render(budget)}
 
-    summary = _summary(slot_events, health_events)
+    summary = _summary(slot_events, health_events, account_events)
     if len(groups) > 1 and tab_display:
         venues = [tab_display[k][0] for k in groups if k in tab_display]
         if venues:
@@ -424,7 +513,9 @@ def build_payload(
     return _apply_identity(payload, username, avatar_url)
 
 
-def _summary(slot_events: list[Event], health_events: list[Event]) -> str:
+def _summary(
+    slot_events: list[Event], health_events: list[Event], account_events: list[Event]
+) -> str:
     parts = []
     reopened = sum(1 for e in slot_events if e.type is EventType.REOPENED)
     new = sum(1 for e in slot_events if e.type is EventType.NEW_SLOT)
@@ -437,6 +528,8 @@ def _summary(slot_events: list[Event], health_events: list[Event]) -> str:
         parts.append(f"{listed} new date{'s' if listed != 1 else ''} listed, not open yet")
     if health_events:
         parts.append("scraper health warning")
+    if account_events:
+        parts.append("auto-checkout needs you to log in again")
     return " · ".join(parts)
 
 
@@ -455,7 +548,7 @@ def build_test_ping(
     username: str | None = None,
     avatar_url: str | None = None,
     checkout_setup: str | None = None,
-    checkout_preview: str | None = None,
+    auto_checkout: str | None = None,
 ) -> dict:
     """Deploy-check message: proves secrets, site profile, parsing and Discord all work.
 
@@ -493,13 +586,10 @@ def build_test_ping(
     if schedule:
         lines.append(f"Polling: {schedule}")
 
-    if checkout_setup or checkout_preview:
-        links = []
-        if checkout_setup:
-            links.append(f"[set up this browser]({checkout_setup})")
-        if checkout_preview:
-            links.append(f"[preview a filled form]({checkout_preview}) (never submits)")
-        lines.append("One-tap checkout: " + " · ".join(links))
+    if auto_checkout:
+        lines.append(f"Auto-checkout: {auto_checkout}")
+    if checkout_setup:
+        lines.append(f"One-tap checkout: [set up this browser]({checkout_setup})")
 
     status = "passed" if healthy else "FAILED"
     embed = {

@@ -1,115 +1,85 @@
-"""Derive test-fixture variants from the captured base response.
+"""Derive test-fixture variants from the base listing.
 
-The three base fixtures are real captures with proper nouns and contact details
-anonymised; their structure is byte-faithful to the live page. Do not hand-edit them:
+Base fixtures, not to be hand-edited:
 
-  primary_live.html      captured AJAX fragment, 24 rows, mixed availability
-  primary_empty.html     captured full page showing the "no sessions" notice
-  archived_110_rows.html larger capture, 110 rows
+  api_capture.json        a real response from the site's API, 2026-12-28, 16 rows, with
+                          the venue names and ids anonymised
+  primary_live.json       24 rows, mixed availability, and
+  archived_110_rows.json  110 rows: both captured from the old site in 2026-07 and
+                          converted to the new API's shape, keeping every id, date, level,
+                          time and price. "Yes" (open, no count given) became 12 spaces
+  primary_empty.json      a listing with nothing in it
 
 The state *transitions* we need to test cannot be captured from the live site - you would
 wait days for a real cancellation - so they are derived here instead. Regenerate with:
 
     python tests/fixtures/make_variants.py
-
-`html.parser` is used deliberately: lxml wraps a fragment in <html><body>, which would
-make the derived fixtures structurally unlike a real AJAX response.
 """
 
 from __future__ import annotations
 
 import copy
+import json
 from pathlib import Path
 
-from bs4 import BeautifulSoup
-
 HERE = Path(__file__).parent
-BASE = HERE / "primary_live.html"
+BASE = HERE / "primary_live.json"
 
 # The originally requested slot: 08/02, Intermediate - Court 1, 4:00 pm - 7:30 pm.
-TARGET_GAME_ID = "16212"
+TARGET_GAME_ID = 16212
 
 
-def _soup(path: Path) -> BeautifulSoup:
-    return BeautifulSoup(path.read_text(encoding="utf-8", errors="replace"), "html.parser")
+def _listing() -> dict:
+    return json.loads(BASE.read_text(encoding="utf-8"))
 
 
-def _slot_rows(soup: BeautifulSoup) -> list:
-    return [tr for tr in soup.find_all("tr") if tr.find("input", attrs={"name": "f_GameID"})]
+def _open(row: dict, spaces: int) -> None:
+    row["Reserved"] = row["Max"] - spaces
 
 
-def _game_id(tr) -> str:
-    return tr.find("input", attrs={"name": "f_GameID"})["value"].split("#", 1)[0]
-
-
-def _set_availability(tr, text: str, *, bookable: bool) -> None:
-    """Set the Available cell and keep the radio's disabled state consistent with it."""
-    tr.find_all("td")[6].string = f"\xa0{text}\xa0"
-    radio = tr.find("input", attrs={"name": "f_GameID"})
-    if bookable:
-        del radio["disabled"]
-    else:
-        radio["disabled"] = "disabled"
-
-
-def make_reopened() -> str:
+def make_reopened() -> dict:
     """The core signal: a sold-out slot frees up from a cancellation."""
-    soup = _soup(BASE)
-    for tr in _slot_rows(soup):
-        if _game_id(tr) == TARGET_GAME_ID:
-            _set_availability(tr, "2 Spaces", bookable=True)
-            break
-    else:  # pragma: no cover - guards against a re-capture changing ids
-        raise SystemExit(f"game_id {TARGET_GAME_ID} not found in {BASE.name}")
-    return str(soup)
+    listing = _listing()
+    row = next(r for r in listing["result"] if r["lngGameID"] == TARGET_GAME_ID)
+    _open(row, 2)
+    return listing
 
 
-def make_new_date() -> str:
-    """A new date enters the rolling window, bookable, with fresh game_ids."""
-    soup = _soup(BASE)
-    rows = _slot_rows(soup)
-    last_date = rows[-1].find_all("td")[1].get_text().strip()
-    block = [tr for tr in rows if tr.find_all("td")[1].get_text().strip() == last_date]
-
-    anchor = rows[-1]
-    for offset, tr in enumerate(block):
-        new = copy.copy(tr)
-        new_id = str(16270 + offset)
-        radio = new.find("input", attrs={"name": "f_GameID"})
-        _, mid, fee = radio["value"].split("#")
-        radio["value"] = f"{new_id}#{mid}#{fee}"
-        radio["id"] = f"radio-{new_id}0"
-        new.find_all("td")[1].string = "\xa0 Sun 08/23\xa0"
-        _set_availability(new, "Yes", bookable=True)
-        anchor.insert_after(new)
-        anchor = new
-    return str(soup)
+def make_new_date() -> dict:
+    """A new date enters the listing, bookable, with fresh game ids."""
+    listing = _listing()
+    rows = listing["result"]
+    block = [copy.deepcopy(r) for r in rows if r["Date"] == rows[-1]["Date"]]
+    for offset, row in enumerate(block):
+        row["lngGameID"] = 16270 + offset
+        row["Date"] = "08/23/2026"
+        _open(row, 12)
+    rows.extend(block)
+    return listing
 
 
-def make_layout_changed() -> str:
-    """Site markup drifts: a renamed header and a row missing a cell.
+def make_layout_changed() -> dict:
+    """The API drifts: one row loses a field, another gets a price that isn't one.
 
     Must surface as a HEALTH anomaly, never as a silently-empty slot list.
     """
-    soup = _soup(BASE)
-    for th in soup.find_all("th"):
-        if th.get_text().strip() == "Level":
-            th.string = "Skill"
-            break
-    _slot_rows(soup)[0].find_all("td")[3].decompose()
-    return str(soup)
+    listing = _listing()
+    del listing["result"][0]["Level"]
+    listing["result"][1]["Fee"] = "TBD"
+    return listing
 
 
 VARIANTS = {
-    "primary_reopened.html": make_reopened,
-    "primary_new_date.html": make_new_date,
-    "layout_changed.html": make_layout_changed,
+    "primary_reopened.json": make_reopened,
+    "primary_new_date.json": make_new_date,
+    "layout_changed.json": make_layout_changed,
 }
 
 
 def main() -> None:
     for name, build in VARIANTS.items():
-        (HERE / name).write_text(build(), encoding="utf-8")
+        text = json.dumps(build(), indent=1, ensure_ascii=False) + "\n"
+        (HERE / name).write_text(text, encoding="utf-8", newline="\n")
         print(f"wrote {name}")
 
 

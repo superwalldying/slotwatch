@@ -8,6 +8,7 @@ hour every November.
 from __future__ import annotations
 
 import datetime as dt
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -303,45 +304,41 @@ def test_describe_schedule_mentions_the_dense_window(config):
 # --------------------------------------------------------------------------
 
 
-def test_shipped_rules_yaml_polls_weekdays_only():
-    """Guards the real rules.yaml against a weekend day creeping back in."""
-    shipped = load_config(Path(__file__).resolve().parents[1] / "rules.yaml")
-    covered = set()
-    for window in shipped.poll.windows:
-        covered |= window.days
-
-    assert covered == {0, 1, 2, 3, 4}, "expected Mon-Fri only"
+def shipped():
+    return load_config(Path(__file__).resolve().parents[1] / "rules.yaml")
 
 
-def test_shipped_rules_yaml_has_no_window_at_the_weekend():
-    """No *window* at the weekend - the drop watch still looks, at its slower cadence,
-    but nothing there counts against a day's schedule."""
-    shipped = load_config(Path(__file__).resolve().parents[1] / "rules.yaml")
+def test_the_shipped_schedule_is_one_cadence_at_every_hour():
+    """Spots now open up to 12 hours before a session, so there is no hour, and no day,
+    at which it is safe to look less often."""
+    config = shipped()
+    cadence = dt.timedelta(seconds=10)
 
-    assert interval_at(shipped, utc(2026, 8, 1, 16)) is None  # Sat 12:00 EDT
-    assert interval_at(shipped, utc(2026, 8, 2, 16)) is None  # Sun 12:00 EDT
-    assert interval_at(shipped, utc(2026, 7, 31, 17)) is not None  # Fri 13:00
-
-
-def test_shipped_rules_yaml_polls_at_one_cadence_with_no_friday_cliff():
-    """One cadence across every window. The old Friday block ran 1 minute until 15:00 and
-    3 minutes after; ten reopenings on record landed 15:02-15:08, just past that edge.
-
-    TEMPORARY: hourly while the site is down for its migration (see rules.yaml).
-    Normally 30 seconds."""
-    shipped = load_config(Path(__file__).resolve().parents[1] / "rules.yaml")
-
-    assert {w.interval for w in shipped.poll.windows} == {dt.timedelta(hours=1)}
-    assert all(w.dense_interval is None for w in shipped.poll.windows)
-    assert interval_at(shipped, utc(2026, 7, 31, 19, 5)) == dt.timedelta(hours=1)  # Fri 15:05
+    assert {w.interval for w in config.poll.windows} == {cadence}
+    assert all(w.dense_interval is None for w in config.poll.windows)
+    assert config.poll.drop_watch == cadence
 
 
-def test_shipped_rules_yaml_watches_for_drops_around_the_clock():
-    """TEMPORARY: hourly during the site's migration, normally 5 minutes."""
-    shipped = load_config(Path(__file__).resolve().parents[1] / "rules.yaml")
+def test_the_shipped_schedule_stays_well_inside_the_sites_own_limit():
+    """The site allows 100 requests a minute. Retries included, stay under a third."""
+    from slotwatch.fetch import DEFAULT_RETRIES
 
-    assert shipped.poll.drop_watch == dt.timedelta(hours=1)
-    assert "all other hours every 60 min" in describe_schedule(shipped)
+    fastest = min(w.interval for w in shipped().poll.windows).total_seconds()
+
+    assert 60 / fastest * DEFAULT_RETRIES < 100 / 3
+
+
+def test_the_shipped_day_report_covers_every_day_of_the_week():
+    config = shipped()
+
+    assert {d for w in config.poll.windows for d in w.days} == set(range(7))
+    assert expected_polls(config, dt.date(2026, 7, 29)) == 14 * 60 * 6
+    assert expected_polls(config, dt.date(2026, 8, 1)) == 14 * 60 * 6  # Saturday
+
+
+def test_auto_checkout_ships_switched_off():
+    """It spends money, so turning it on is the user's own edit to make."""
+    assert shipped().checkout.enabled is False
 
 
 # --------------------------------------------------------------------------
@@ -363,12 +360,14 @@ def test_expected_polls_accounts_for_the_dense_friday_stretch(config):
     assert friday > expected_polls(config, dt.date(2026, 7, 27))
 
 
-def test_expected_polls_is_zero_on_an_unwatched_day(config):
+def test_expected_polls_is_zero_on_an_unwatched_day(tmp_path):
     """A day with no window has nothing to fall short of."""
-    # config's YAML covers sat/sun, so use the shipped weekday-only rules.
-    shipped = load_config(Path(__file__).resolve().parents[1] / "rules.yaml")
+    path = tmp_path / "rules.yaml"
+    path.write_text(
+        "poll:\n  windows:\n    - days: [mon]\n      interval_minutes: 3\n", encoding="utf-8"
+    )
 
-    assert expected_polls(shipped, dt.date(2026, 8, 1)) == 0  # Saturday
+    assert expected_polls(load_config(path), dt.date(2026, 8, 1)) == 0  # Saturday
 
 
 def test_expected_polls_counts_local_hours_not_utc_hours(config):
@@ -433,55 +432,47 @@ def test_day_is_over_is_distinct_from_being_outside_a_window(config):
 
 
 # --------------------------------------------------------------------------
-# The shipped schedule, which the daily coverage report is measured against
+# auto_checkout: a mistake here is an error, never a default
 # --------------------------------------------------------------------------
 
 
-def shipped():
-    return load_config(Path(__file__).resolve().parents[1] / "rules.yaml")
+def checkout_config(tmp_path, body: str):
+    path = tmp_path / "rules.yaml"
+    path.write_text("auto_checkout:\n" + body, encoding="utf-8")
+    return load_config(path).checkout
 
 
-def test_shipped_window_hours():
-    """Pins the shipped hours. Both dispatch bands - poll.yml's cron and the Cloudflare
-    Worker's in trigger/wrangler.toml - are sized around these, so a change here without
-    a matching change there quietly loses coverage. That is what this test is for: it is
-    expected to fail when the window moves, and the fix is to check the bands and then
-    update it.
+def test_auto_checkout_is_off_when_absent(tmp_path):
+    path = tmp_path / "rules.yaml"
+    path.write_text("rules: []\n", encoding="utf-8")
 
-    08:00/21:00 is the TEMPORARY Mon-Tue drop window (see rules.yaml). When that is
-    reverted this goes back to a single {10:00} / {17:00} pair.
-    """
-    assert {w.start for w in shipped().poll.windows} == {dt.time(8, 0), dt.time(10, 0)}
-    assert {w.end for w in shipped().poll.windows} == {dt.time(17, 0), dt.time(21, 0)}
+    assert load_config(path).checkout.enabled is False
 
 
-def test_shipped_half_nine_is_no_longer_watched():
-    # Wednesday: Mon and Tue are temporarily widened, so the standard open is checked on
-    # a day that still has it.
-    assert interval_at(shipped(), utc(2026, 7, 29, 13, 30)) is None  # Wed 09:30 EDT
-    assert interval_at(shipped(), utc(2026, 7, 29, 14, 0)) is not None  # Wed 10:00 EDT
+def test_auto_checkout_settings_are_read(tmp_path):
+    checkout = checkout_config(
+        tmp_path,
+        "  enabled: true\n  max_per_day: 3\n  max_fee: 18.50\n  min_notice_hours: 2\n"
+        "  hold_unfunded: false\n  skip_dates: [2027-01-15, '2027-01-22']\n",
+    )
+
+    assert checkout.enabled is True
+    assert checkout.max_per_day == 3
+    assert checkout.max_fee == Decimal("18.50")
+    assert checkout.min_notice == dt.timedelta(hours=2)
+    assert checkout.hold_unfunded is False
+    assert checkout.skip_dates == {dt.date(2027, 1, 15), dt.date(2027, 1, 22)}
 
 
-def test_shipped_monday_is_temporarily_widened_for_the_drop():
-    """TEMPORARY, paired with the Mon-Tue window in rules.yaml - delete both together.
-
-    A batch drop is the one event not governed by the Friday refund cutoff, so unlike a
-    cancellation its hour is unknown. These are the hours bought to cover that: 08:00 and
-    20:00 Eastern are both inside the window on a Monday and outside it on a Wednesday.
-    """
-    assert interval_at(shipped(), utc(2026, 7, 27, 12, 0)) is not None  # Mon 08:00 EDT
-    assert interval_at(shipped(), utc(2026, 7, 28, 0, 0)) is not None  # Mon 20:00 EDT
-    assert interval_at(shipped(), utc(2026, 7, 27, 11, 0)) is None  # Mon 07:00 EDT
-    assert interval_at(shipped(), utc(2026, 7, 29, 12, 0)) is None  # Wed 08:00 EDT
+@pytest.mark.parametrize("value", ["'yes'", "1", "'true'"])
+def test_only_a_literal_true_switches_it_on(tmp_path, value):
+    assert checkout_config(tmp_path, f"  enabled: {value}\n").enabled is False
 
 
-def test_shipped_daily_poll_targets():
-    """The denominator in every end-of-day report. Friday is no longer special - its old
-    dense block is below the cadence every window normally runs at.
-
-    TEMPORARY: hourly during the site's migration, so 7h is 7 polls. At the normal 30
-    seconds these are 840, 840 and 1560."""
-    assert expected_polls(shipped(), dt.date(2026, 7, 29)) == 7  # Wed
-    assert expected_polls(shipped(), dt.date(2026, 7, 31)) == 7  # Fri
-    # TEMPORARY: 13h, the Mon-Tue drop window.
-    assert expected_polls(shipped(), dt.date(2026, 7, 27)) == 13  # Mon
+@pytest.mark.parametrize(
+    "body", ["  skip_dates: [Jan 15]\n", "  max_fee: cheap\n", "  max_a_day: 1\n"]
+)
+def test_a_setting_that_cannot_be_read_is_refused(tmp_path, body):
+    """A misspelt limit that was quietly ignored would be a limit you don't have."""
+    with pytest.raises(ValueError, match="auto_checkout"):
+        checkout_config(tmp_path, body)

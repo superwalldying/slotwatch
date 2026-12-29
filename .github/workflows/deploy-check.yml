@@ -2,10 +2,10 @@ name: Deploy check
 
 # Fires on every code or config change and posts a Discord summary of what the bot can
 # actually see. This is the antidote to the project's worst failure mode: a broken secret,
-# an invalid site profile or drifted markup all look identical to "nothing has opened up
+# an invalid site profile or a changed listing all look identical to "nothing has opened up
 # yet" - weeks of silence you'd have no reason to question.
 #
-# Tests run first, so a green ping means the suite passed AND the real page parsed AND
+# Tests run first, so a green ping means the suite passed AND the real listing parsed AND
 # Discord delivery works, end to end.
 
 on:
@@ -47,6 +47,7 @@ jobs:
           SITE_PROFILE: ${{ secrets.SITE_PROFILE }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           DISCORD_MENTION: ${{ secrets.DISCORD_MENTION }}
+          SITE_SESSION: ${{ secrets.SITE_SESSION }}
         # Exits non-zero on a fetch failure or parser anomaly, so drift turns the build
         # red as well as posting a FAILED embed.
         run: python -m slotwatch.main --test-ping

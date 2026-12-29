@@ -1,7 +1,7 @@
 # slotwatch
 
-Discord alerts when a watched booking slot becomes available on a WordPress-backed
-recreational-session booking site.
+Discord alerts when a watched booking slot becomes available on a recreational-session
+booking site and, if you switch it on, buys the slot for you the moment it opens.
 
 > **Which site?** Deliberately not recorded here. Every target detail — domain, endpoint,
 > tab identifiers, venue labels — lives in a runtime **site profile** that is never
@@ -36,8 +36,8 @@ the opening that follows is announced as `new_slot` rather than `reopened`, so t
 drop-watch rule, which listens for `new_slot` alone, hears it even when a new season's
 strings no longer match the narrow rules.
 
-Every alert row that is open carries a **⚡ Checkout** link — see
-[One-tap checkout](#one-tap-checkout).
+Every alert row that is open carries a **⚡ Checkout** link, and the bot can place the
+order itself — see [Buying a slot](#buying-a-slot).
 
 Separately, a **deploy check** runs on every code or config change and posts a Discord
 summary of what the bot can currently see. Same reasoning as `health`: a broken secret, an
@@ -50,8 +50,9 @@ Read 24 slot(s) from <tab> — 7 bookable, 17 full.
 Matching your rules right now: 1 bookable slot(s).
 Parser anomalies: none.
 Active rules: Court 1, late block · Any Intermediate opening
-Polling: Mon-Fri 10:00-17:00 every 30s · all other hours every 5 min — America/New_York
-One-tap checkout: set up this browser · preview a filled form (never submits)
+Polling: Mon-Sun 08:00-22:00 every 10s · all other hours every 10s — America/New_York
+Auto-checkout: on for Beacon Advanced reopening — wallet $48.00, at most 2 a day.
+One-tap checkout: set up this browser
 ```
 
 Run it yourself with `--test-ping`. It never reads or writes state, and exits non-zero on
@@ -80,8 +81,8 @@ how the real alert gets missed.
 
 ```
 🟢 Polling opened — Mon 27 Jul
-Watching for the rest of the day — 840 polls scheduled.
-Schedule: Mon-Fri 10:00-17:00 every 30s · all other hours every 5 min — America/New_York
+Watching for the rest of the day — 5040 polls scheduled.
+Schedule: Mon-Sun 08:00-22:00 every 10s · all other hours every 10s — America/New_York
 ```
 
 The closing one is the one that earns its place. It reports polls **made** against polls
@@ -89,16 +90,15 @@ The closing one is the one that earns its place. It reports polls **made** again
 
 ```
 🌙 Polling closed — Tue 28 Jul
-838 of 840 scheduled polls (100%) — 2 short.
+5031 of 5040 scheduled polls (100%) — 9 short.
 Fetch failures: 2 of those attempts could not read the page.
 Alerts sent today: 1.
 Openings that filled today: 3 — fastest <1 min, median 12 min.
 ```
 
 That last line is how long each opening on the watched tabs lasted before it was taken,
-measured poll to poll. It is the evidence for what to build next: spots that go in under
-a minute are being taken by something faster than a person, and only automatic booking
-competes with that; spots that last minutes are a race the one-tap link already wins.
+measured poll to poll. It says what you are racing: spots that go in under a minute are
+being taken by something faster than a person, and only auto-checkout competes with that.
 
 Without that ratio, a silent day is ambiguous — "nothing opened up" and "the watcher was
 barely running" look identical, and the second is the failure this whole project is built
@@ -107,7 +107,7 @@ message that *does* mention you:
 
 ```
 ⚠️ Polling closed short — Mon 27 Jul
-288 of 840 scheduled polls (34%) — 552 short.
+1714 of 5040 scheduled polls (34%) — 3326 short.
 ⚠️ Most of the day went unwatched. Scheduled jobs were dropped or started late, so an
 opening could have come and gone unseen. A day this short is not a quiet day.
 ```
@@ -153,17 +153,15 @@ venues in a committed file would defeat the point of keeping the target out of t
    the latency, which on the evidence below is hours rather than minutes.
 4. **Edit [rules.yaml](rules.yaml)** to change what pings you. GitHub's web/mobile editor
    is fine for this.
-5. **One-tap checkout** (optional): Settings → Pages → Deploy from a branch → `main`,
-   folder `/docs`. Then open the deploy check's *set up this browser* link on the phone
-   you book from, enter your name and email, and Save. In Discord, turn off opening links
-   in the in-app browser, so the alert's link lands in the browser you set up. See
-   [One-tap checkout](#one-tap-checkout).
+5. **Buying** (optional): see [Buying a slot](#buying-a-slot) for auto-checkout and for
+   the one-tap links. The links need GitHub Pages: Settings → Pages → Deploy from a branch
+   → `main`, folder `/docs`.
 
 ## Local use
 
 ```bash
 python -m venv .venv && .venv/Scripts/python -m pip install -e ".[dev]"   # Windows
-pytest -q        # 428 tests, fully offline, no site profile needed
+pytest -q        # 488 tests, fully offline, no site profile needed
 pytest -m live   # opt-in canary; hits the real site once, skips without a profile
 ```
 
@@ -173,7 +171,7 @@ python -m slotwatch.main --once --dry-run --ignore-window
 
 # Replay a fixture instead of fetching
 python -m slotwatch.main --once --dry-run --ignore-window \
-  --fixture tests/fixtures/primary_reopened.html
+  --fixture tests/fixtures/primary_reopened.json
 
 # Deploy check: what can the bot see right now?
 python -m slotwatch.main --test-ping --dry-run
@@ -193,52 +191,33 @@ Exit codes: `0` success · `2` no webhook configured · `3` no site profile foun
 
 ## Polling schedule
 
-**Temporarily hourly, since 2026-12-23.** The site is offline while it moves to a new
-system, so `rules.yaml` polls once an hour at all times. The cadences described below are
-the normal ones, to be restored once the site is back and the bot can read it.
+**Every 10 seconds, at every hour, every day**, since the site moved to a new system in
+2026-12. The average detection lag is about 5 seconds. Two things changed at once:
 
-**Every 30 seconds, weekdays 10:00–17:00 America/New_York.** The target's refund rules
-require weekend cancellations by mid-afternoon Friday, so freed spots cluster on weekdays,
-which is what makes the window defensible. It was a 3-minute cadence with a 1-minute
-Friday 12:00–15:00 block until 2026-12-19. Across 61 reopenings on record, about half
-were caught 11:00–12:00 or 14:30–15:30, and ten at 15:02–15:08, just past that block's
-edge. A flat 30 seconds removes the edge and puts the average detection lag at about 15
-seconds.
+- **It got cheap.** The new site serves every venue in one response of about 0.6 KB, where
+  the old one sent 42 KB per tab. This is 6 requests a minute; the site's own response
+  headers allow 100.
+- **The refund rule changed.** The old one wanted weekend cancellations in by Friday 3pm,
+  so freed spots clustered on weekday afternoons and a 10:00–17:00 window made sense. The
+  new one gives wallet credit up to 12 hours before the start. For a 7:30pm session the
+  last moment is 7:30 that morning; for a 4pm one it is 4am.
 
-That is 840 polls a day. The window opens at 10:00 rather than 09:00 because the first
-hour bought little, and a narrower window covered completely beats a wider one covered
-half the time — see below for why that was the choice on offer.
-
-**Every 5 minutes at all other hours, any day** — the drop watch (`drop_watch_minutes`).
-A batch drop is published whenever the venue gets round to it, and the 2026-10-14 batch
-was listed and filled overnight, while a window-only watcher was asleep. Drop-watch polls
-alert like any other, and they catch weekend cancellations too, at the slower cadence.
-They are **not** counted in the daily coverage report, which still measures the windows
-alone, so polling outside them cannot hide a shortfall inside them.
-
-**Temporarily wider.** Mon 2026-12-21 and Tue 2026-12-22 run the 30-second cadence
-08:00–21:00, because a new batch of dates is expected on those days. The drop watch
-already sees every hour at 5 minutes; these two days buy the full cadence across the
-likeliest publishing hours, since the 2026-10-13 batch showed a released date can be gone
-within the hour. `rules.yaml` and `tests/test_config.py` both carry the matching revert
-note.
-
-Each poll fetches every configured tab, so with the two tabs in `rules.yaml` that is
-**~1,700 requests in a 7-hour window, plus ~400–580 from the drop watch** — at ~42 KB a
-response, roughly 90 MB a day. That is no longer "slower than a person browsing": it is
-one request per tab every 30 seconds, from an honestly named `User-Agent`, and so easy to
-identify. That was a deliberate trade, made because spots were going to faster bots.
+The 08:00–22:00 window in `rules.yaml` therefore no longer decides how often the bot looks.
+It only sets the hours the daily coverage report measures, and when that report is sent.
+The *drop watch* (`drop_watch_seconds`) covers every other hour at the same speed.
 
 Two scheduling facts worth knowing:
 
 - **The window is enforced in Python, not cron.** Cron is UTC-only; a fixed UTC window
   would slide an hour every November. `config.interval_at` uses real `zoneinfo` rules and
   is unit-tested across a DST boundary, as is `config.expected_polls` — the day's target
-  is 7 local hours in both DST states, not a fixed number of UTC hours.
+  is 14 local hours in both DST states, not a fixed number of UTC hours.
 - **Cron sets neither the cadence nor the start time.** This turned out to matter far more
   than expected, and is worth its own section.
 
 ### Cron is later than you think
+
+*The numbers in this section are from the 7-hour weekday window used until 2026-12.*
 
 Measured over ten consecutive real starts on this repo, GitHub's scheduled-event
 dispatcher ran **3h14m to 5h06m behind cron, never once under three hours**. The weekly
@@ -342,85 +321,96 @@ check out `github.ref_name` instead.
 
 ## How the data is read
 
-The obvious page URL cannot see the wanted tab. It only ever server-renders **tab 1** of
-a program group, which in this case is a different, permanently empty venue — scraping it
-would have looked like "nothing available, ever". Probing the page's filter parameter
-across its whole range found no value that renders the wanted tab directly.
+The site is a single-page app over a JSON API, and [fetch.py](src/slotwatch/fetch.py)
+makes the same public request its listing page makes. The answer covers every venue. A
+*tab* in the site profile is a filter over it, by gym id, weekday or both, so watching
+another venue costs nothing.
 
-Every other tab loads only through the same `POST` the site's own front-end fires on each
-tab click, which is what [fetch.py](src/slotwatch/fetch.py) reproduces.
+Each row carries a stable numeric id, used as the dedup key and as what checkout orders.
+The ids survived the migration, so the bot's memory did too. Spaces left are `Max` minus
+`Reserved`, which is how the site's own page works them out.
 
-Each row yields a stable numeric id from its radio value (`16194#24#16.0` → `16194`),
-used as the dedup key — page text is never hashed. The middle `#` field is ignored: it
-was constant on one capture and varied unrelatedly on another.
+The API reports its own errors with HTTP 200, so only a body that says `Success` counts as
+an answer. Anything else is retried, and then reported as a failed poll.
 
-**On `robots.txt`:** the target disallows its whole WordPress admin directory, where this
-endpoint lives. It omits the `Allow: /wp-admin/admin-ajax.php` line WordPress core has
-emitted since 4.0, and its other rules match a pre-4.0 template — it reads as legacy
-boilerplate rather than a decision about this endpoint, which is designed to be publicly
-callable and is hit by every ordinary visitor. No compliant alternative reaches the
-wanted tab. The bot is honest rather than gentle: an honest `User-Agent` (verified served
-fine — no browser impersonation), jittered intervals and backoff on failure, but since
-2026-12-19 one request per tab every 30 seconds inside the window and every 5 minutes
-outside it. Judge that trade for yourself before running it.
+## Buying a slot
 
-## One-tap checkout
+The site now needs a login to check out, and login is behind a CAPTCHA. Once you are
+logged in, though, ordering is a single call, and it ends in one of two ways:
 
-The booking form is in the public page as plain HTML. It posts to a registration-payment
-page with:
+- **Your wallet on the site covers the price:** the order completes there and then.
+- **It doesn't:** the site hands back a card-payment page. The spot does
+  not seem to be reserved until you pay.
 
-- one `f_GameID` per ticked row, carrying the checkbox's full value (`16194#24#16.0`)
-- `All_GameID`, the same values joined with `|`
-- first name, last name, email, and the email again
-- the waiver checkbox
+A funded wallet is what makes this fast, since nothing is left to type. Top it up on the
+site under Profile → Wallet. Wallet credit is non-refundable, so add what you expect to
+play.
 
-There is no nonce and no login, and the page's `Validate()` runs only in the browser.
-Read from the page source and its `openplay.js`; nothing was submitted to learn it.
+| Route | From a spot opening to it being yours |
+|---|---|
+| Auto-checkout, wallet funded | ~5 seconds, asleep or not |
+| Auto-checkout, wallet short | Not until you pay by card from the link; anyone can take it first |
+| One-tap link, wallet funded | ~5 seconds, plus however long you take to tap |
+| By hand | Find it, add to cart, open cart, tick waiver, continue, pay |
 
-So each alert row that is open carries a link to [docs/go.html](docs/go.html), served by
-GitHub Pages. That page builds the same form and submits it **from your own browser**.
-You land on the card payment page with a fresh order number, just as if you had pressed
-Checkout yourself. That replaces opening the site, clicking the tab, finding the row,
-ticking it, typing four fields and ticking the waiver. Paying is the only step left, and
-it is also where the race is decided (see below), so have card autofill set up in the
-browser you book from.
+### Auto-checkout
 
-When several rows open at once, the alert also carries combined links. The form takes at
-most four rows, so a drop of eight gets two links of four, each labelled with the dates it
-covers. Each link is its own checkout and its own payment, so tap the one with the dates
-you want most first.
+The bot orders the slot before it messages you. To switch it on:
 
-**Submitting does not hold the spot, as far as can be told.** A manual checkout on
-2026-11-29 landed on a hosted card-payment gateway: reached by POST, nothing in the
-address bar, and an order number made at submit time. In that kind of flow the site
-records the registration only once payment completes, so whoever *pays* first wins. This
-was inferred from the page; nobody watched the listing while a payment was pending. It is
-also why the bot stops at the payment page: going further would mean it holding a card
-number and CVV, which it never should.
+1. Read the site's Waiver and Release. Every order accepts it on your behalf.
+2. Log in to the site in a desktop browser. Open the developer tools (F12) → Network,
+   reload, click any request to `API/portal/`, and copy the whole value of its **Cookie**
+   request header.
+3. Save it as the `SITE_SESSION` Actions secret, using GitHub's web page (Settings →
+   Secrets and variables → Actions).
+4. Set `enabled: true` under `auto_checkout` in [rules.yaml](rules.yaml), and check the
+   limits there. Only rules with `auto_buy: true` buy.
+5. Cancel the poll run in progress, since a job reads its secrets only when it starts. The
+   deploy check says whether it worked, with your wallet balance.
 
-What keeps it safe to publish:
+**That cookie is your login.** Anyone holding it can act as you on the site, and spend the
+wallet. It lives only in the Actions secret. Logging out on the site may end it.
 
-- **No personal details anywhere shared.** Your name and email are stored only in your
-  browser's `localStorage`, entered once on the page's setup screen. They are not in the
-  repo, the link, the Discord message or any secret, and the bot never sees them.
-- **No target in the repo or the link.** The page learns where to post from that same
-  setup. The deploy check's *set up this browser* link fills the address in, and you
-  still press Save.
-- **Not a relay.** A checkout link carries only row values. It cannot say where to post,
-  and a value that does not look like `digits#digits#number` sends nothing at all.
-- **No Referer.** The page sends no Referer, so the site's logs do not lead back to this
-  repository.
+What limits it:
 
-**Testing it while everything is sold out.** A sold-out row's checkbox is disabled on the
-site, but its value is still in the page, so the bot can read it. The deploy check carries
-a *preview a filled form* link for the first watched row, full or not. It shows exactly
-what would be sent, and submits only if you press a separate button. Don't press it for a
-full session: the site may not check availability, and you'd be left with a registration
-that can never be filled.
+- It can spend only what is in the wallet. It never sees a card, and a payment page still
+  needs you.
+- `max_per_day`, `max_fee`, `skip_dates`, and never two sessions on one day.
+- `min_notice_hours`: by default nothing starting within 12 hours, the site's cut-off for
+  getting credit back, so anything it buys can still be undone.
+- It orders a given session once, ever. An unpaid checkout is not started again.
+- If the site doesn't answer an order, it looks at your sessions instead of ordering again.
+- If it can't read what you already have, it buys nothing.
 
-**Not yet known: whether the site accepts a POST arriving from another site.** A Referer
-or Origin check would reject it. That's unlikely for a form with no token at all, but only
-the first real use will tell, and the ordinary *Book now* link stays in every alert.
+When the login expires you get a 🔑 message, and alerts carry on without buying. The log
+and the state file are public, so they never carry a receipt, a balance or a token.
+
+### One-tap checkout
+
+Works without giving the bot your login. The API refuses calls from other websites, so the
+order has to come from the booking site's own page. A small userscript does that:
+
+- Open the deploy check's *set up this browser* link on the device you book from, and
+  follow the steps. [docs/go.html](docs/go.html) builds the script for you.
+- From then on a ⚡ Checkout link opens the site, orders those rows straight away, and lands
+  on the receipt or the card page. **With a funded wallet, a tap is a purchase.**
+- Without the script the same link simply opens the listing.
+
+One order takes at most four rows, so a drop of eight gets two links of four. Links carry a
+key derived from the webhook URL, and the script ignores any link without it. Otherwise any
+web page could send your browser to one and spend your wallet. If you change the webhook,
+set the browser up again.
+
+### Not yet known
+
+This was read from the site's public page script on 2026-12-28. A logged-in test that day
+started checkouts without paying: the site accepted them, and its count of taken spots did
+not change. Nothing has been paid for yet, so the first real order is also the first full
+test. Still open:
+
+- how long a login lasts, and whether it works from a different address than yours
+- how the site feels about it. Nothing on it forbids automation, but it did just put a
+  CAPTCHA on login, and it could suspend an account it dislikes
 
 ## Architecture
 
@@ -429,16 +419,17 @@ Pure core, I/O only at the edges.
 | Module | Role |
 |---|---|
 | [site.py](src/slotwatch/site.py) | Runtime site profile. The only place target details exist |
-| [fetch.py](src/slotwatch/fetch.py) | Only module touching the target site |
+| [fetch.py](src/slotwatch/fetch.py) | Reads the public listing |
+| [checkout.py](src/slotwatch/checkout.py) | Orders slots with your login. The only module that spends money |
 | [notify.py](src/slotwatch/notify.py) | Only module touching Discord; scrubs the webhook URL from every error |
-| [parse.py](src/slotwatch/parse.py) | HTML → `ParseResult`. Pure |
+| [parse.py](src/slotwatch/parse.py) | Listing JSON → `ParseResult`. Pure |
 | [diff.py](src/slotwatch/diff.py) | `(state, observation)` → events. Pure |
 | [rules.py](src/slotwatch/rules.py) | Slot ↔ `WatchRule` matching. Pure |
 | [format.py](src/slotwatch/format.py) | Events → one batched Discord embed. Pure |
 | [config.py](src/slotwatch/config.py) | `rules.yaml` + DST-safe window gating. Pure |
 | [state.py](src/slotwatch/state.py) | Durable memory across runs, the daily tally, and the concurrent-write merge |
 | [main.py](src/slotwatch/main.py) | Wiring, CLI, self-pacing loop |
-| [docs/go.html](docs/go.html) | One-tap checkout page (GitHub Pages). Static; names no site; your details stay in your browser |
+| [docs/go.html](docs/go.html) | Hands out the one-tap userscript, and opens the payment page for an unpaid order. Static; names no site |
 
 Rules are *data*, not code, which is what lets a later phase add slash commands (Discord
 HTTP Interactions on a serverless worker, rewriting `rules.yaml` via the GitHub API)
@@ -451,8 +442,8 @@ cannot summon that against the live site — you would wait days for a real canc
 Fixture pairs are not a convenience here, they are the only way to exercise the feature at
 all.
 
-Three fixtures are real captures with proper nouns and contact details anonymised; their
-structure is byte-faithful to the live page. The transition variants are derived by
+One fixture is a real API response with the venue names anonymised. Two more are captures
+from the old site converted to the new shape. The transition variants are derived by
 [make_variants.py](tests/fixtures/make_variants.py), and CI verifies they still regenerate
 identically.
 
@@ -461,8 +452,9 @@ Behaviours worth knowing are locked in by tests:
 - **Cold start seeds silently** — otherwise run #1 pings every currently-listed row.
 - **Empty state is zero slots, not an error** — conflating them is the one bug that would
   make the bot fail silently forever.
-- **Degraded markup never returns a silently-empty list** — it returns the good rows plus
-  anomalies, and a malformed row is skipped rather than mis-assigned.
+- **A degraded listing never reads as an empty one** — it returns the good rows plus
+  anomalies, and an incomplete row is skipped rather than guessed at.
+- **Buying fails closed**, the opposite of alerting: anything unreadable is a reason not to.
 - **A failed Discord post does not advance state**, so the alert is retried instead of
   forgotten.
 - **Batching** — six simultaneous openings are one message, not six buzzes.
@@ -479,11 +471,10 @@ Behaviours worth knowing are locked in by tests:
 
 ## Known limits
 
-- Fixtures freeze the markup as captured; only the `health` trigger and `pytest -m live`
+- Fixtures freeze the API as captured; only the `health` trigger and `pytest -m live`
   cover future site changes.
-- Messages cannot deep-link the tab (tab switching is JS-driven), so each alert names the
-  tab to click. The ⚡ Checkout link skips the tab entirely, but needs one-time setup per
-  browser, and the first real use is also its first test against the live site.
+- Messages cannot deep-link the site's venue tabs, so each alert names the one to click.
+  The ⚡ Checkout link skips them, but needs one-time setup per browser.
 - The rolling window means dates silently disappear off the back; expected, never alerted.
 - Obscuring the target reduces casual discoverability — it is not anonymity. Anyone who
   runs the bot, reads the secret, or inspects outbound traffic learns the target.
