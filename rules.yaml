@@ -55,8 +55,12 @@ poll:
 #
 # The wallet balance is the most it can ever spend by itself. Turning this on means you
 # have read the site's Waiver and Release and accept it for every session it buys.
+#
+# TRIAL since 2026-12-30: the first real purchases. Only a cancellation in Sunday Court 1 at
+# 4pm on a January date is bought. New date drops and Beacon only alert, until one purchase
+# has gone through and buying several dates of a drop has been thought about again.
 auto_checkout:
-  enabled: false
+  enabled: true
   # The most sessions to order in any 24 hours, however many open at once.
   max_per_day: 2
   # Never buy a session costing more than this.
@@ -67,8 +71,9 @@ auto_checkout:
   min_notice_hours: 12
   # Whether to start the checkout and send a payment link when the wallet is short.
   hold_unfunded: true
-  # Dates you can't make, as YYYY-MM-DD. It also never books two sessions on one day.
-  skip_dates: []
+  # Dates not to buy, as YYYY-MM-DD: ones you can't make, and for now every February
+  # Sunday, which keeps the trial to January. It also never books two sessions on one day.
+  skip_dates: [2027-02-07, 2027-02-14, 2027-02-21, 2027-02-28]
 
 notify:
   # The webhook URL is read from this environment variable, never stored here.
@@ -126,6 +131,18 @@ rules:
   # running 4:00-7:00 is still the 4pm block. A renamed level or a moved start time is
   # NOT caught, and nothing else on this tab is watched any more, so look at the strings
   # by eye when the Sunday batch lands.
+  #
+  # Two rules for one row, split by trigger, so that a cancellation is bought and a new
+  # date only alerts. To buy new dates too, add `auto_buy: true` to the second.
+  - name: "Sunday Court 1, late block (cancellation)"
+    enabled: true
+    tab: primary
+    level: '^Intermediate - Court 1$'
+    time: '^4:00\s*pm'
+    match: regex
+    date: any
+    triggers: [reopened]
+    auto_buy: true # only while auto_checkout is enabled above
   - name: "Sunday Court 1, late block"
     enabled: true
     tab: primary
@@ -133,8 +150,7 @@ rules:
     time: '^4:00\s*pm'
     match: regex
     date: any
-    triggers: [new_slot, reopened, listed]
-    auto_buy: true # only once auto_checkout is enabled above
+    triggers: [new_slot, listed]
 
   # Beacon Advanced. `new_slot` was restored on 2026-12-19, which is what the note left
   # here on 2026-08-26 said to do "when that changes": the listing it was waiting out
@@ -154,7 +170,7 @@ rules:
     level: "Advanced"
     date: any
     triggers: [new_slot, reopened, listed]
-    auto_buy: true # only once auto_checkout is enabled above
+    auto_buy: false # alerts only during the auto-checkout trial, see above
 
   # There was a TEMPORARY catch-all here for the 2026-12 batch: any new row, either tab,
   # whatever its level or time. It was removed on 2026-12-21 at the user's request. The

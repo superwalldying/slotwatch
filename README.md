@@ -365,8 +365,10 @@ The bot orders the slot before it messages you. To switch it on:
    Secrets and variables → Actions).
 4. Set `enabled: true` under `auto_checkout` in [rules.yaml](rules.yaml), and check the
    limits there. Only rules with `auto_buy: true` buy.
-5. Cancel the poll run in progress, since a job reads its secrets only when it starts. The
-   deploy check says whether it worked, with your wallet balance.
+5. On the Actions tab, cancel the poll run in progress *and* any queued one, since both keep
+   the old secrets, then start a new one with **Run workflow**.
+6. Run the **Deploy check** workflow the same way. Its message says whether the login worked,
+   with your wallet balance.
 
 **That cookie is your login.** Anyone holding it can act as you on the site, and spend the
 wallet. It lives only in the Actions secret. Logging out on the site may end it.

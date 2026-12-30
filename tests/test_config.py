@@ -336,9 +336,17 @@ def test_the_shipped_day_report_covers_every_day_of_the_week():
     assert expected_polls(config, dt.date(2026, 8, 1)) == 14 * 60 * 6  # Saturday
 
 
-def test_auto_checkout_ships_switched_off():
-    """It spends money, so turning it on is the user's own edit to make."""
-    assert shipped().checkout.enabled is False
+def test_the_shipped_limits_are_the_ones_agreed_for_the_trial():
+    """It spends money, so a change to any of these should be a deliberate one."""
+    checkout = shipped().checkout
+
+    assert checkout.enabled is True  # switched on at the user's request, 2026-12-30
+    assert (checkout.max_per_day, checkout.max_fee) == (2, 25)
+    assert checkout.min_notice == dt.timedelta(hours=12)
+    # No February Sunday, so the trial stays within January.
+    first = dt.date(2027, 2, 1)
+    february = {first + dt.timedelta(days=n) for n in range(28)}
+    assert checkout.skip_dates == {d for d in february if d.weekday() == 6}
 
 
 # --------------------------------------------------------------------------

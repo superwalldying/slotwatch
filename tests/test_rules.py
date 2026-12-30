@@ -318,3 +318,20 @@ def test_the_wanted_rows_are_claimed_on_every_trigger(event_type, description, c
 )
 def test_nothing_else_is_claimed(event_type, description, changes):
     assert not claimed(event_type, **changes), description
+
+
+@pytest.mark.parametrize("event_type", ALL_TRIGGERS)
+@pytest.mark.parametrize(
+    "description, changes, bought_on",
+    [
+        ("Sunday Court 1 at 4pm", {}, {EventType.REOPENED}),
+        ("a Beacon Advanced date", {**BEACON, "level": "Advanced"}, set()),
+        ("Court 2 at 4pm", {"level": "Intermediate - Court 2"}, set()),
+    ],
+)
+def test_only_a_sunday_cancellation_is_bought(event_type, description, changes, bought_on):
+    """The 2026-12-30 trial. Alerts are wider than this; spending is not."""
+    buying = [r for r in shipped_rules() if r.auto_buy]
+    events = [Event(type=event_type, slot=slot(**changes))]
+
+    assert bool(filter_events(events, buying)) is (event_type in bought_on), description
